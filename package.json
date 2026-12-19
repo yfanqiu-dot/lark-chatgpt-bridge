@@ -1,7 +1,7 @@
 {
   "name": "lark-channel-bridge",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "QIU Bridge: connect Feishu groups to real Codex desktop project conversations",
   "type": "module",
   "packageManager": "pnpm@10.33.0",
@@ -25,6 +25,7 @@
     "lark-chatgpt-host": "./bin/lark-chatgpt-host.mjs",
     "lark-chatgpt-bridge": "./bin/lark-chatgpt-bridge.mjs",
     "lark-chatgpt-topics": "./bin/lark-chatgpt-topics.mjs",
+    "lark-chatgpt-preview": "./bin/lark-chatgpt-preview.mjs",
     "lark-channel-bridge": "./bin/lark-channel-bridge.mjs"
   },
   "exports": {
@@ -35,6 +36,8 @@
   },
   "files": [
     "dist",
+    "tools/document-worker.mjs",
+    "third-party/saxes-6.0.0.LICENSE",
     "bin",
     "README.md",
     "README.zh.md",
@@ -76,9 +79,12 @@
     "@larksuite/channel": "^0.6.0",
     "commander": "^12.1.0",
     "cross-spawn": "^7.0.6",
+    "fflate": "0.8.2",
     "graceful-fs": "^4.2.11",
     "proper-lockfile": "^4.1.2",
     "qrcode-terminal": "^0.12.0",
+    "saxes": "6.0.0",
+    "unpdf": "3.1.0",
     "ws": "^8.20.0"
   },
   "devDependencies": {

@@ -1,10 +1,10 @@
 # Windows 桌面版安装配置
 
-适用于 QIU Bridge v1.0.0。首次配置面向具备命令行经验的用户，需要确认本机版本、飞书权限和原生对话归属。不要复制他人的配置、凭据或账本。
+适用于 QIU Bridge v1.1.0。首次配置面向具备命令行经验的用户，需要确认本机版本、飞书权限和原生对话归属。不要复制他人的配置、凭据或账本。
 
 ![四步安装与上手示意](docs/images/installation.png)
 
-默认手动启动，不自动写入登录启动项。v1.0.0 的运行包包含已编译的无窗口启动器；安装后不会额外驻留 Bridge 终端窗口，任务管理器中的必要后台进程仍保留。
+默认手动启动，不自动写入登录启动项。v1.1.0 的运行包包含已编译的无窗口启动器；安装后不会额外驻留 Bridge 终端窗口，任务管理器中的必要后台进程仍保留。
 
 ## 1. 准备环境
 
@@ -17,9 +17,9 @@
 - 一条已存在的桌面项目对话，以及群 `chat_id`、本人在此应用下的 `open_id`。
 - 电脑开机联网，无其他消费者同时接收同一飞书应用消息。旧 CLI 后端应先停止并停用，保留配置和记录。
 
-下载 [Windows 运行包](https://github.com/yfanqiu-dot/lark-chatgpt-bridge/releases)，解压到固定目录，如 `D:\QIUBridge\v1.0.0`。以下命令在此目录执行。包内包含构建产物和生产依赖，不包含 Node.js、Codex、机器人或个人数据。也可按[首页](README.zh.md)从源码构建。
+下载 [Windows 运行包](https://github.com/yfanqiu-dot/lark-chatgpt-bridge/releases)，解压到固定目录，如 `D:\QIUBridge\v1.1.0`。以下命令在此目录执行。包内包含构建产物和生产依赖，不包含 Node.js、Codex、机器人或个人数据。也可按[首页](README.zh.md)从源码构建。
 
-下载同一 Release 的 `SHA256SUMS.txt`，解压前用 `Get-FileHash -Algorithm SHA256 .\qiu-bridge-v1.0.0-windows-x64.zip` 核对 ZIP 哈希与该文件一致。安装包中的 `release.json` 标明源码版本，`FILES.sha256` 记录文件清单；校验失败时重新下载核实，不修改校验值绕过检查。
+下载同一 Release 的 `SHA256SUMS.txt`，解压前用 `Get-FileHash -Algorithm SHA256 .\qiu-bridge-v1.1.0-windows-x64.zip` 核对 ZIP 哈希与该文件一致。安装包中的 `release.json` 标明源码版本，`FILES.sha256` 记录文件清单；校验失败时重新下载核实，不修改校验值绕过检查。
 
 ## 2. 保存机器人凭据
 

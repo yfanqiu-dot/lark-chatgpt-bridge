@@ -3,9 +3,12 @@ import type { Approval } from './backend';
 // Card 2.0: concrete operation, owner-only context, callback buttons.
 // Plain text prevents commands/diffs from creating misleading Markdown or links.
 export function approvalCard(a: Approval) {
+  const category=a.method==='item/commandExecution/requestApproval'?'执行命令':
+    a.method==='item/fileChange/requestApproval'?'修改文件':
+    a.method==='item/permissions/requestApproval'?'特殊权限':'补充信息';
   return {
     schema: '2.0', config: { update_multi: true, width_mode: 'default' },
-    header: { title: { tag: 'plain_text', content: 'Codex 操作等待审批' }, template: 'orange' },
+    header: { title: { tag: 'plain_text', content: 'Codex 操作等待审批 · '+category }, template: 'orange' },
     body: { direction: 'vertical', vertical_spacing: '12px', elements: [
       { tag: 'column_set', flex_mode: 'none', background_style: 'grey-50', columns: [
         { tag: 'column', width: 'weighted', weight: 1, elements: [{ tag: 'div', text: { tag: 'plain_text', content: a.description } }] },

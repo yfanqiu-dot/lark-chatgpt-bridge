@@ -5,7 +5,46 @@ import { loopbackEndpoint } from './rpc';
 
 export interface TopicProject { key: string; projectId: string; projectRoot: string }
 export interface StaticTopicBinding { chatId: string; projectKey: string; threadId: string; stateFile: string }
+export interface IntakeOptions {
+  desktopSync?:'preview'|'manual';
+  shareCard?:true;
+  attachments?:'off'|'documents';
+  chatId: string; threadId: string; receipt: 'card'|'text'|'off'; quotedText: boolean; gapCheck: 'manual'|'off';
+}
+
+function parseExperience(raw: unknown): NonNullable<TopicConfig['experience']> {
+  const bad = () => new Error('Invalid desktop experience configuration');
+  const object = (v: unknown, keys: string[]) => {
+    if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).some(k => !keys.includes(k))) throw bad();
+    return v as Record<string, unknown>;
+  };
+  const r = object(raw, ['version', 'defaults', 'bindings']);
+  const fields = ['receipt','quotedText','gapCheck','attachments','desktopSync','shareCard'];
+  const defaults = object(r.defaults ?? {}, fields);
+  if (r.version !== 1 || !Array.isArray(r.bindings) ||
+      Object.entries(defaults).some(([key,value]) => value !== (key === 'quotedText' ? false : 'off'))) throw bad();
+  const seen = new Set<string>();
+  const bindings = r.bindings.map((v): IntakeOptions => {
+    const b = object(v, [...fields,'chatId','threadId']);
+    const { chatId, threadId, receipt = 'off', quotedText = false, gapCheck = 'off' } = b;
+    if (typeof chatId !== 'string' || !/^oc_[a-zA-Z0-9]+$/.test(chatId) || seen.has(chatId) ||
+        typeof threadId !== 'string' || !threadId.trim() || typeof quotedText !== 'boolean' ||
+        (receipt !== 'card' && receipt !== 'text' && receipt !== 'off') ||
+        (gapCheck !== 'manual' && gapCheck !== 'off') ||
+        (b.attachments !== undefined && b.attachments !== 'off' && b.attachments !== 'documents') ||
+        (b.attachments==='documents' && !quotedText) ||
+        (b.shareCard!==undefined && b.shareCard!=='off' && !(b.shareCard===true && b.desktopSync==='manual')) ||
+        (b.desktopSync !== undefined && b.desktopSync !== 'off' && b.desktopSync !== 'preview' && b.desktopSync !== 'manual')) throw bad();
+    seen.add(chatId);
+    return { chatId, threadId, receipt, quotedText, gapCheck,
+      ...(b.attachments==='documents'?{attachments:'documents'}:{}),
+      ...(b.shareCard===true?{shareCard:true}:{}),
+      ...(b.desktopSync==='manual'||b.desktopSync==='preview'?{desktopSync:b.desktopSync}:{}) };
+  });
+  return { version:1, bindings };
+}
 export interface TopicConfig {
+  experience?: { version:1; bindings:IntakeOptions[] };
   appId: string; appSecretEnv: string; ownerOpenId: string; entryChatId: string;
   endpoint: string; connectionFile: string; registryFile: string; stateDir: string;
   projects: TopicProject[]; requireMention: boolean; maxQueue: number; model?: string;
@@ -51,6 +90,7 @@ export function parseTopicConfig(raw: unknown): TopicConfig {
     if (config.allowTopicCreation !== false) throw new Error('Gray rollout requires allowTopicCreation=false');
     config.enabledChatIds = [...r.enabledChatIds];
   }
+  if (r.experience !== undefined) config.experience = parseExperience(r.experience);
   return config;
 }
 
@@ -75,6 +115,11 @@ export function topicChannelPolicy(config: TopicConfig) {
 /** Fail before connecting Feishu or starting any controller. */
 export function validateTopicScope(config: TopicConfig, rows: TopicRecord[]): void {
   const bindings = rows.filter(r => r.stage === 'active');
+  for (const b of config.experience?.bindings ?? []) {
+    if (!config.requireMention || topicControlChat(config,b.chatId) || !topicChatEnabled(config,b.chatId) ||
+        !bindings.some(r => r.chatId === b.chatId && r.threadId === b.threadId))
+      throw new Error('Experience requires an enabled, mentioned, registered topic binding');
+  }
   if (staticTopicBindings(config).some(b => rows.some(r => r.chatId === b.chatId || r.threadId === b.threadId))) throw new Error('Existing binding conflicts with topic registry');
   for (const row of bindings.filter(r => topicChatEnabled(config, r.chatId!))) {
     const project = config.projects.find(p => p.key === row.projectKey);

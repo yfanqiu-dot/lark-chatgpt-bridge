@@ -1,10 +1,13 @@
 import { join } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { intakeBinding, intakePath, parseIntake } from './topic-intake';
 import type { DesktopConfig } from './config';
 import type { InboundMessage } from './controller';
 import { TopicRegistry, parseCreateTopic, topicChatEnabled, validateTopicScope, staticTopicBindings, topicControlChat, type TopicConfig, type TopicRecord } from './topics';
 import { TopicProvisioner } from './topic-provisioner';
 
 export interface TopicController {
+  material?(chatId:string,operator:string,token:string,action:string):Promise<void>;
   start(): Promise<void>;
   receive(message: InboundMessage): Promise<void>;
   decideFromCard(chatId: string, operator: string, token: string, decision: string): Promise<void>;
@@ -27,6 +30,7 @@ export function topicDesktopConfig(config: TopicConfig, row: TopicRecord): Deskt
 
 export class TopicRouter {
   private controllers = new Map<string, TopicController>();
+  private priorIntake = new Map<string,Set<string>>();
   private intake: Promise<void> = Promise.resolve();
   private pending = new Set<Promise<void>>();
   private stopping = false;
@@ -59,11 +63,26 @@ export class TopicRouter {
   }
   private async attach(row: TopicRecord): Promise<void> {
     if (this.controllers.has(row.chatId!)) throw new Error('Two topic bindings claim the same chat');
-    const c = this.factory(topicDesktopConfig(this.config, row));
+    const bound=topicDesktopConfig(this.config,row);
+    if(!this.config.experience?.bindings.some(b=>b.chatId===bound.chatId)) {
+      // The v1 task ledger never saw requests that expired or were cancelled
+      // while waiting for materials. Keep their IDs even after opting out.
+      const raw=await readFile(intakePath(this.config.registryFile,bound.chatId),'utf8').catch(e=>{
+        if(e.code!=='ENOENT') throw e;
+      });
+      if(raw!==undefined) {
+        const tasks=parseIntake(raw,intakeBinding(bound));
+        if(tasks.some(t=>!['handedOff','expired','cancelled'].includes(t.state)))
+          throw Error('Pending intake requires original binding and capabilities');
+        this.priorIntake.set(bound.chatId,new Set(tasks.map(t=>t.messageId)));
+      }
+    }
+    const c = this.factory(bound);
     await c.start(); this.controllers.set(row.chatId!, c);
     if (this.onActive) void this.onActive(row).catch(e => console.error(`Topic archive ${row.chatId}:`, String(e)));
   }
   private async handle(message: InboundMessage): Promise<void> {
+    if(this.priorIntake.get(message.chatId)?.has(message.messageId)) return;
     const direct = message.chatId === this.config.directControl?.chatId;
     if (message.isBot || message.senderId !== this.config.ownerOpenId || (direct ? message.chatType!=='p2p' : message.chatType==='p2p' || this.config.requireMention && !message.mentionedBot)) return;
     if (direct) message={...message,replyInThread:false};
@@ -110,6 +129,12 @@ export class TopicRouter {
       return;
     }
     await this.controllers.get(message.chatId)?.receive(message);
+  }
+  async material(chatId:string,operator:string,token:string,action:string) {
+    const c=this.controllers.get(chatId);
+    if (this.stopping || !topicChatEnabled(this.config,chatId) || !c?.material || operator!==this.config.ownerOpenId)
+      throw Error('材料操作不可用');
+    await c.material(chatId,operator,token,action);
   }
   async decideFromCard(chatId: string, operator: string, token: string, decision: string): Promise<void> {
     if (this.stopping) throw new Error('桥接正在停止，请在桌面处理审批');

@@ -89,6 +89,21 @@ it('cancels after host readiness before connecting a new listener', async () => 
   h.port.ready = async () => { await ready(); h.setStop(true); };
   expect(await h.run()).toMatchObject({ phase: 'restored', errorCode: 'stop_requested' }); expect(h.events).not.toContain('startListener');
 });
+it('records a transient second listener before health and never accepts a duplicate',async()=>{
+  const h=harness(), inventory=h.port.inventory;
+  let conflict=false;
+  h.port.ready=async()=>{conflict=h.inventory.listener.length===1;};
+  h.port.inventory=async()=>{
+    const snapshot=await inventory();
+    if(conflict){conflict=false;snapshot.listener.push(identity(99));}
+    return snapshot;
+  };
+  const state=await h.run();
+  expect(state).toMatchObject({phase:'restored',errorCode:'runtime_health_failed',
+    inventoryFailure:{legacy:0,listener:{count:2,ownedPresent:true},host:{count:1,ownedPresent:true},broker:{count:1,ownedPresent:true}}});
+  expect(h.events).not.toContain('health');
+  expect(JSON.stringify(JSON.parse(await readFile(h.path,'utf8')).inventoryFailure)).not.toMatch(/pid|executable|commandLine/i);
+});
 it('automatically rolls back failed health once without restarting forward', async () => {
   const h = harness(); h.setHealth(false);
   expect(await h.run()).toMatchObject({ phase: 'restored', errorCode: 'runtime_health_failed' });

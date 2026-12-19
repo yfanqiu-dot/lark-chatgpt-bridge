@@ -4,7 +4,7 @@
 
 ![飞书发起、电脑执行、桌面接续的工作示意图](docs/images/overview.png)
 
-[下载 v1.0.0](https://github.com/yfanqiu-dot/lark-chatgpt-bridge/releases/tag/v1.0.0) · [安装指南](README.desktop.md) · [完整使用手册](docs/user-guide.zh.md) · [办公示例](docs/office-workflows.zh.md) · [English](README.md)
+[下载 v1.1.0](https://github.com/yfanqiu-dot/lark-chatgpt-bridge/releases/tag/v1.1.0) · [安装指南](README.desktop.md) · [完整使用手册](docs/user-guide.zh.md) · [办公示例](docs/office-workflows.zh.md) · [English](README.md)
 
 QIU Bridge 面向已在 Windows 电脑上使用 Codex 的个人用户。它把飞书单聊、专项群与真实 Codex 项目对话连接起来，让你离开电脑后仍可安排工作、补充要求、处理支持的审批，并取回结果。工作由自己的电脑处理，电脑需要保持开机、联网和用户登录。
 
@@ -38,7 +38,7 @@ Bridge 负责消息和对话接续。飞书云文档、日历、任务、多维�
 
 需要 **Windows x64、Node.js 22 LTS、已登录且兼容的 Codex 桌面、自己的飞书机器人**。首次配置需要一定命令行经验。
 
-1. 下载 [Windows ZIP 和 SHA256SUMS.txt](https://github.com/yfanqiu-dot/lark-chatgpt-bridge/releases/tag/v1.0.0)，核对哈希后解压到固定目录。
+1. 下载 [Windows ZIP 和 SHA256SUMS.txt](https://github.com/yfanqiu-dot/lark-chatgpt-bridge/releases/tag/v1.1.0)，核对哈希后解压到固定目录。
 2. 按[安装指南](README.desktop.md)保存机器人凭据，核对桌面工具基线、项目与已有对话 ID。
 3. 用包内工具生成新配置、封存部署和手动服务入口，先验证单群收发。
 4. 需要时启用[单聊主控与完整模式](docs/desktop-p4-deployment.md)，使用自己的项目标识创建话题。
@@ -78,14 +78,13 @@ Bridge 负责消息和对话接续。飞书云文档、日历、任务、多维�
 
 群内命令也需要 @机器人。审批与 `/topic resume` 的准确用法、文件处理及排队技巧见[完整使用手册](docs/user-guide.zh.md)。
 
-## v1.0.0 的修复与优化
+## v1.1.0 的修复与优化
 
-- **无窗口 broker：** GUI 子系统启动器创建不分配控制台的 PowerShell，避免额外驻留 Windows Terminal；保留包身份和进程归属验证。
-- **原生 TCP 检查：** 使用 Windows 原生 IPv4/IPv6 监听表，解决旧查询耗时导致的 `shared_observation_stale`；原五秒证明窗口和完整性检查保留。
-- **旧话题退役：** 已核实并登记退役的话题不再出现在 `/topic list` 和本地阅读索引；原绑定与账本保留，旧创建请求不会自动重建群。
-- **完整图文指南：** 功能、场景、安装、命令、恢复和升级说明及配图随 ZIP 一起提供。
+- 在指定群启用收件回执、直接引用和文档读取。缺少资料时可补充或选择文件。
+- 在电脑上预览答复，再由群主在原群点击确认卡。长文按顺序分段发送，保留逐段回执。
+- 隔离预览与监听进程，改进受管桌面退出清理和时钟异常时的复核。
 
-[版本说明](docs/releases/v1.0.0.md) · [验证范围](docs/releases/v1.0.0-validation.md)
+[版本说明与验证范围](docs/releases/v1.1.0.md)
 
 ## 使用范围
 
@@ -100,7 +99,7 @@ Bridge 负责消息和对话接续。飞书云文档、日历、任务、多维�
 ```powershell
 git clone https://github.com/yfanqiu-dot/lark-chatgpt-bridge.git
 cd lark-chatgpt-bridge
-git checkout v1.0.0
+git checkout v1.1.0
 npx --yes pnpm@10.33.0 install --frozen-lockfile
 npx --yes pnpm@10.33.0 build
 ```

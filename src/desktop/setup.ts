@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { validateHostConfig } from './host';
 import { parseTopicConfig } from './topics';
@@ -25,6 +25,9 @@ export async function prepareNewDesktopSetup(input: Record<string, unknown>, dir
   }
   if (!artifactFiles.includes(join(root,'dist','desktop-runtime-supervisor.js'))) throw new Error('Build or extract the complete release before setup');
   if (process.platform === 'win32' && !artifactFiles.includes(join(root,'bin','desktop-package-launcher.exe'))) throw new Error('Build or extract the headless package launcher before setup');
+  const parser=join(root,'tools','document-worker.mjs');
+  if(!(await lstat(parser)).isFile()) throw Error('Expected document worker');
+  artifactFiles.push(parser);
   // All validation precedes the exclusive directory creation. Existing state,
   // including a partially prepared installation, is never overwritten.
   await mkdir(dir,{mode:0o700});

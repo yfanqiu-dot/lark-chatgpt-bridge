@@ -12,6 +12,8 @@ if(entries.some(path=>path.includes('\\')||path.includes(':')||path.split('/').i
 await mkdir(output,{recursive:false});
 execFileSync('tar.exe',['-xf',archive,'-C',output],{windowsHide:true,stdio:'pipe'});
 const root=join(output,folder),release=JSON.parse(await readFile(join(root,'release.json'),'utf8'));
+const expectedRevision=process.argv[4];
+if(expectedRevision && release.revision!==expectedRevision)throw Error('Unexpected source revision');
 if(release.version!==pkg.version||release.platform!=='windows-x64'||!/^[a-f0-9]{40}$/.test(release.revision)||release.runtimeRevision!==release.revision)throw Error('Release metadata mismatch');
 const manifest=(await readFile(join(root,'FILES.sha256'),'utf8')).trim().split(/\r?\n/).map(line=>{const match=/^([a-f0-9]{64})  (.+)$/.exec(line);if(!match)throw Error('Invalid package manifest');return {sha256:match[1],path:match[2]};});
 if(new Set(manifest.map(row=>row.path)).size!==manifest.length)throw Error('Duplicate manifest path');
@@ -21,6 +23,23 @@ for(const row of manifest){
 }
 const files=[];async function walk(directory){for(const entry of await readdir(directory,{withFileTypes:true})){const path=join(directory,entry.name),info=await lstat(path);if(info.isSymbolicLink())throw Error('Symlink in release');if(entry.isDirectory())await walk(path);else files.push(path.slice(root.length+1).replaceAll('\\','/'));}}
 await walk(root);
+if(files.some(f=>/(?:^|\/)(?:handoff|ledgers|production|[^/]*\.(?:sync|intake)\.[^/]+\.json|[^/]*\.(?:approvals|retired)\.json|oc_[a-z0-9]+\.json)(?:\/|$)/i.test(f)))
+  throw Error('Private topic state in release');
+// https://github.com/lddubeau/saxes/blob/v6.0.0/LICENSE is omitted from the npm tarball.
+const notice=await readFile(join(root,'third-party/saxes-6.0.0.LICENSE'),'utf8');
+if(createHash('sha256').update(notice.replaceAll('\r\n','\n')).digest('hex')!=='0fac2374380621b22e6b50451057721a9c52935b02d16d106a9f04897f061d0e')
+  throw Error('Unexpected parser license');
+for(const name of ['fflate','saxes','unpdf']) {
+  const meta=JSON.parse(await readFile(join(root,'node_modules',name,'package.json'),'utf8'));
+  if(meta.version!==pkg.dependencies[name])throw Error('Unexpected parser dependency');
+  if(name!=='saxes')await readFile(join(root,'node_modules',name,'LICENSE'));
+}
+const worker=join(root,'tools/document-worker.mjs');
+const parsed=execFileSync(process.execPath,['--experimental-permission','--allow-fs-read='+worker,
+  '--allow-fs-read='+join(root,'node_modules'),'--allow-fs-read='+join(root,'package.json'),
+  '--max-old-space-size=192',worker,'txt'],{cwd:root,input:'离线验证',encoding:'utf8',windowsHide:true,
+  stdio:['pipe','pipe','pipe'],env:{SystemRoot:process.env.SystemRoot,LANG:'C.UTF-8'},timeout:30000});
+if(JSON.parse(parsed).text!=='离线验证')throw Error('Packaged document worker failed');
 if(files.length!==manifest.length+1||files.some(path=>path!=='FILES.sha256'&&!manifest.some(row=>row.path===path)))throw Error('Unmanifested release file');
 if(files.some(path=>/(^|\/)(?:\.git|\.p[1-4]-local|\.feishu-bridge|\.lark-chatgpt-bridge|\.env(?:\.[^/]*)?|connection\.json|topics-registry\.json|[^/]*ledger[^/]*\.json|[^/]*capability[^/]*\.dpapi)(?:\/|$)/i.test(path)))throw Error('Private state filename in release');
 const version=execFileSync(process.execPath,[join(root,'bin/lark-channel-bridge.mjs'),'--version'],{cwd:root,windowsHide:true,encoding:'utf8',timeout:30000}).trim();
@@ -43,5 +62,6 @@ for(const path of files.filter(path=>path.endsWith('.md')&&!path.startsWith('nod
  }
 }
 const result={verified:true,version:pkg.version,revision:release.revision,archive:basename(archive),sha256:createHash('sha256').update(await readFile(archive)).digest('hex'),files:files.length,manifestVerified:true,cliSmokePassed:true,guiSubsystemVerified:true,illustrationsVerified:true,offlineLinksVerified:true,privateStateFilenamesAbsent:true};
+Object.assign(result,{parserVerified:true,parserLicensesVerified:true,expectedRevisionVerified:Boolean(expectedRevision)});
 await writeFile(join(output,'verification.json'),JSON.stringify(result,null,2)+'\n','utf8');
 console.log(JSON.stringify(result));

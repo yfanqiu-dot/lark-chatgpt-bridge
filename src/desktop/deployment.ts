@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
-import { isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import lockfile from 'proper-lockfile';
 import { parseTopicConfig, TopicRegistry, topicChatEnabled, validateTopicScope, staticTopicBindings, type TopicConfig } from './topics';
 import { topicDesktopConfig } from './topic-router';
@@ -11,6 +11,8 @@ import { assertProjectThread } from './topic-provisioner';
 import { DesktopRpc, RpcError } from './rpc';
 import type { Binding, DeliveryState } from './ledger';
 import { validateReconciliation } from './ledger';
+import { intakePath, intakeBinding, parseIntake } from './topic-intake';
+import { syncPath, syncBinding, parseSync, pendingSegments } from './sync-journal';
 
 export interface DeploymentSpec {
   /** Explicit opt-in to all registered bindings and owner-created topics. */
@@ -25,6 +27,8 @@ export interface DeploymentSpec {
 }
 interface FileProof { path: string; sha256: string }
 interface LedgerSummary {
+  sync?: {sha256:string; pending:number};
+  intake?: {sha256:string; pending:number};
   binding: Binding;
   file: string;
   sha256: string;
@@ -78,6 +82,11 @@ async function configs(spec: DeploymentSpec): Promise<{ host: HostConfig; topics
     ...(raw.topicProjects !== undefined ? { topicProjects: raw.topicProjects.map((p: any) => ({ projectId: p.projectId, projectRoot: p.projectRoot })) } : {}),
   });
   const topics = parseTopicConfig(await json(spec.topicConfigFile));
+  if(topics.experience?.bindings.some(b=>b.attachments==='documents')) {
+    const entries=spec.artifactFiles.filter(p=>p===resolve(dirname(p),'..','dist','desktop-topics.js'));
+    if(entries.length!==1 || !spec.artifactFiles.includes(resolve(dirname(entries[0]!),'..','tools','document-worker.mjs')))
+      throw Error('Deployment must pin the document worker alongside the topic listener');
+  }
   if (spec.scope === 'registered-topics') {
     if (topics.enabledChatIds !== undefined || topics.allowTopicCreation !== true) throw new Error('Registered-topic deployment requires all registered bindings and explicit topic creation');
   } else if (topics.enabledChatIds?.length !== 1 || topics.allowTopicCreation !== false) throw new Error('Initial deployment requires exactly one gray chat and disabled topic creation');
@@ -122,7 +131,27 @@ async function ledger(config: TopicConfig, binding: Binding): Promise<LedgerSumm
       }
     }
   }
-  return { binding, file, sha256: digest(bytes), counts, savedResultsPending, deliveryReceiptsUnconfirmed, savedResultsRetrieved };
+  const intakeBytes=await readFile(intakePath(config.registryFile,binding.chatId)).catch(e=>{
+    if (e.code!=='ENOENT') throw e;
+    return undefined;
+  });
+  let intake:LedgerSummary['intake'];
+  if (intakeBytes) {
+    const tasks=parseIntake(intakeBytes.toString('utf8'),intakeBinding(binding));
+    const profile=config.experience?.bindings.find(b=>b.chatId===binding.chatId);
+    const open=tasks.filter(t=>['waiting','received','ready'].includes(t.state));
+    if (open.length && (!profile || (!profile.quotedText && open.some(t=>t.parent)) ||
+      (profile.attachments!=='documents' && open.some(t=>t.documents))))
+      throw Error('Pending intake requires original binding and capabilities');
+    intake={sha256:digest(intakeBytes),pending:open.length};
+  }
+  const syncBytes=await readFile(syncPath(config.registryFile,binding.chatId)).catch(e=>{
+    if(e.code!=='ENOENT') throw e;
+  });
+  const sync=syncBytes?{sha256:digest(syncBytes),pending:pendingSegments(parseSync(syncBytes.toString('utf8'),syncBinding(binding)))}:undefined;
+  return { binding, file, sha256: digest(bytes), counts, savedResultsPending, deliveryReceiptsUnconfirmed, savedResultsRetrieved,
+    ...(sync?{sync}:{}),
+    ...(intake?{intake}:{}) };
 }
 const proof = async (path: string): Promise<FileProof> => ({ path, sha256: digest(await readFile(path)) });
 
@@ -178,6 +207,8 @@ export async function prepareDeployment(raw: unknown, directory: string): Promis
   const spec = parseDeploymentSpec(raw), { host, topics } = await configs(spec);
   const all = await bindings(topics), ledgers = await Promise.all(all.map(b => ledger(topics, b)));
   const selected = ledgers.filter(l => topicChatEnabled(topics, l.binding.chatId));
+  if (selected.some(l=>l.intake?.pending)) throw Error('Unfinished material intake; preserve original service');
+  if (selected.some(l=>l.sync?.pending)) throw Error('Unconfirmed desktop share; preserve original service');
   if (selected.some(l => ['queued', 'submitting', 'running', 'uncertain'].some(s => l.counts[s as DeliveryState]))) throw new Error('Selected gray ledger is busy or uncertain; preserve it for reconciliation');
   if ((await pendingApprovalChats(topics)).some(id => topicChatEnabled(topics, id))) throw new Error('Selected gray chat has pending approval cards');
   const files = await Promise.all([...new Set([spec.hostConfigFile, spec.topicConfigFile, host.codexBinary, host.desktopExe, spec.legacy.executable, spec.legacy.entryPoint, ...spec.legacy.configFiles, ...spec.artifactFiles])].map(proof));
@@ -213,13 +244,21 @@ export async function verifyDeployment(directory: string): Promise<{ snapshot: S
     // immutable, including currently inactive historical groups.
     if (snapshot.bindings.some(old => !all.some(current => JSON.stringify(current) === JSON.stringify(old)))) throw new Error('Original topic bindings changed');
   } else if (JSON.stringify(all) !== JSON.stringify(snapshot.bindings)) throw new Error('Original topic bindings changed');
-  return { snapshot, host, topics, ledgers: await Promise.all(all.map(b => ledger(topics, b))) };
+  const ledgers=await Promise.all(all.map(b=>ledger(topics,b)));
+  for(const prior of snapshot.ledgers) {
+    const current=ledgers.find(l=>l.binding.chatId===prior.binding.chatId);
+    if((prior.intake&&!current?.intake)||(prior.sync&&!current?.sync))
+      throw Error('Deployment missing a previously registered topic journal');
+  }
+  return { snapshot, host, topics, ledgers };
 }
 
 export async function diagnoseDeployment(directory: string, native = false) {
   const { snapshot, host, topics, ledgers } = await verifyDeployment(directory);
   const selected = ledgers.filter(l => topicChatEnabled(topics, l.binding.chatId));
   const findings: string[] = [];
+  if (selected.some(l=>l.intake?.pending)) findings.push('material_intake_pending');
+  if (selected.some(l=>l.sync?.pending)) findings.push('desktop_share_unconfirmed');
   if (selected.some(l => l.counts.uncertain)) findings.push('uncertain_paused');
   if (selected.some(l => l.counts.queued || l.counts.running || l.counts.submitting)) findings.push('queue_busy');
   if (selected.some(l => l.savedResultsPending)) findings.push('saved_result_pending');

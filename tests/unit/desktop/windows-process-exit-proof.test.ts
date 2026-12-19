@@ -9,6 +9,29 @@ function run(assertion:string){
  return execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{encoding:'utf8',windowsHide:true,env:windowsPowerShellEnvironment(process.env),timeout:20000}).trim();
 }
 const fake=`$script:disposed=0;function Open-ProcessExitObservation($process){$o=[pscustomobject]@{NativeError=0;IdentityVerified=$true;KernelCreatedAt=$process.CreationDate};Add-Member -InputObject $o -MemberType ScriptMethod -Name IsExited -Value {return $true};Add-Member -InputObject $o -MemberType ScriptMethod -Name Dispose -Value {$script:disposed++};return $o};function Get-CimInstance {return $null};`;
+it.skipIf(process.platform!=='win32')('excludes only exact read-only previews and keeps concurrent and foreign listeners visible',()=>{
+ const cases=[
+   ['lark-chatgpt-preview.mjs','oc_test',''],
+   ['lark-chatgpt-preview.mjs','oc_test 123456abcdef',''],
+   ['lark-chatgpt-topics.mjs','--sync-preview oc_test',''],
+   ['lark-chatgpt-topics.mjs','--sync-preview oc_test 123456abcdef',''],
+   ['lark-chatgpt-topics.mjs','--run','listener'],
+   ['lark-chatgpt-topics.mjs','--run --sync-preview oc_test','listener'],
+   ['lark-chatgpt-topics.mjs','--sync-preview oc_test --run','listener'],
+   ['lark-chatgpt-topics.mjs','--SYNC-PREVIEW oc_test','listener'],
+   ['lark-chatgpt-topics.mjs','--sync-preview oc_test bad','listener'],
+   ['lark-chatgpt-bridge.mjs','--sync-preview oc_test','listener'],
+   ['desktop-topics.js','--run','listener'],
+   ['lark-chatgpt-host.mjs','--start','host'],
+ ];
+ const setup="$taskTopicsEntry='D:\\Test App\\bin\\lark-chatgpt-topics.mjs';$taskConfig=@{legacy=@{entryPoint='old.mjs';profile='lab';executable=$node}};$p=P 10 1 node.exe;$p.ExecutablePath=$node;";
+ const probe=(entry:string,args:string,expected:string,folder='Test App',prefix='')=>
+   "$p.CommandLine='\"'+$node+'\" "+prefix+"\"D:\\"+folder+"\\bin\\"+entry+"\" \"D:\\Test App\\topics.json\" "+args+"';if([string](Get-Role $p) -cne '"+expected+"'){throw 'Role mismatch "+entry+" "+args+"'};";
+ expect(run(setup+cases.map(([entry,args,expected])=>probe(entry!,args!,expected!)).join('')+
+   probe('lark-chatgpt-topics.mjs','--sync-preview oc_test','listener','Other')+
+   probe('lark-chatgpt-topics.mjs','--sync-preview oc_test','listener','Test App','--require other.js ')+
+   "$p.CommandLine=$node+' D:\\lab\\lark-chatgpt-topics.mjs cfg --sync-preview oc_group';$taskTopicsEntry='D:\\lab\\lark-chatgpt-topics.mjs';if(Get-Role $p){throw 'Unquoted preview'};Write-Output OK")).toBe('OK');
+});
 it.skipIf(process.platform!=='win32')('refreshes multiple incomplete descendants in one query while preserving live and exited identities',()=>{
  expect(run(`${fake}$Action='SharedSnapshot';$a=P 12 5 node.exe;$b=P 13 12 conhost.exe;$script:fresh=$a.PSObject.Copy();$script:fresh.ExecutablePath='C:\\fixture\\node.exe';$script:fresh.CommandLine='tool';$script:calls=0;function Get-CimInstance {param($class,$Filter,$ErrorAction);$script:calls++;if($class -ne 'Win32_Process' -or $Filter -ne 'ProcessId = 12 OR ProcessId = 13' -or $ErrorAction -ne 'Stop'){throw 'Unbounded metadata refresh'};return $script:fresh};Read-SnapshotMetadataRefresh @($a,$b);$live=Get-Identity $a;$gone=Resolve-ProcessMetadata $b;if($script:calls -ne 1 -or $live.pid -ne 12 -or !$gone.BridgeVerifiedExited -or $script:taskVerifiedExits.Count -ne 1){throw 'Batch lost identity or issued serial queries'};Close-SnapshotProcessExitObservations;if($null -ne $script:taskMetadataRefresh){throw 'Refresh leaked beyond scan'};Write-Output OK`)).toBe('OK');
 });

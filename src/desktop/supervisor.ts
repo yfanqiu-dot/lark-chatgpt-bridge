@@ -85,6 +85,8 @@ export interface SupervisorState {
   desktopCloseAttempted: boolean;
   desktopRestoreRequired?: boolean;
   lastColdExitProof?: ColdExitProof;
+  inventoryFailure?: { observedAt: number; legacy: number } &
+    Record<'broker'|'host'|'listener', { count:number; ownedPresent:boolean }>;
   rejectedColdExit?: { observedAt:number; inventoryReadMs:number; proofReadMs:number; proofAgeMs:number|null;
     checks:{complete:boolean;timestampFinite:boolean;notFuture:boolean;fresh:boolean;relatedArray:boolean;relatedIdentities:boolean} };
   errorCode?: string;
@@ -411,7 +413,17 @@ export class DesktopSupervisor {
         while (!await stopRequested()) {
           if(await this.managedDesktopQuit(s,stopRequested))break;
           const i = await this.inventory();
-          if (i.legacy.length || ['broker','host','listener'].some(role => i[role as 'broker'|'host'|'listener'].length !== 1 || !sameProcess(i[role as 'broker'|'host'|'listener'][0]!, s!.owned[role as 'broker'|'host'|'listener']!)) || !await this.port.health()) {
+          const roles = ['broker','host','listener'] as const;
+          const conflict = i.legacy.length > 0 || roles.some(role => i[role].length !== 1 || !sameProcess(i[role][0]!, s!.owned[role]!));
+          if (conflict && !s.inventoryFailure) {
+            const summary = (role: typeof roles[number]) => ({
+              count:i[role].length, ownedPresent:i[role].some(p=>sameProcess(p,s!.owned[role]!)),
+            });
+            s.inventoryFailure={observedAt:this.now(),legacy:i.legacy.length,
+              broker:summary('broker'),host:summary('host'),listener:summary('listener')};
+            await this.journal.save(s);
+          }
+          if (conflict || !await this.port.health()) {
             // GUI exit can begin after the preceding quit check and during
             // inventory/health reads. Before restoration, observe the same
             // original clean-exit receipt once more (adapter bound: 20s),

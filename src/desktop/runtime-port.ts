@@ -1,5 +1,5 @@
 import { randomBytes,createHash } from 'node:crypto';
-import { readFile,writeFile } from 'node:fs/promises';
+import { readFile,writeFile,unlink } from 'node:fs/promises';
 import { dirname,join,resolve } from 'node:path';
 import lockfile from 'proper-lockfile';
 import { BrokerOwnerLease } from './broker-lease';
@@ -57,8 +57,10 @@ export class DesktopRuntimePort implements SupervisorPort {
   private sharedObservation=0;
   private sharedAdmissionDeadline?:number;
   private sharedDesktop?:ProcessIdentity;
+  private verifiedQuitAt?:number;
   private lastSharedContext?:SharedContext;
   private retirementDefinition?:{taskPresent:boolean;definitionSha256:string};
+  private retirementFailure?:{cause:string;legacyCount?:number;ageMs?:number;taskState?:string};
   constructor(private readonly input:Deployment,readonly directory:string,private readonly owner:ProcessIdentity,
     private readonly effects:RuntimeEffects, recovery?:SupervisorState,private readonly channelMode?:'new-only'){
     if(resolve(directory)!==dirname(input.host.connectionFile) || !sameProcess(owner,owner))throw new Error('Runtime directory or owner invalid');
@@ -68,10 +70,34 @@ export class DesktopRuntimePort implements SupervisorPort {
   inventory(){return this.effects.control.inventory();}
   coldExit(){return this.effects.control.coldSnapshot();}
   async legacyRetirement(){
+    this.retirementFailure={cause:'reader_unavailable'};
     if(this.channelMode!=='new-only' || !this.effects.control.legacyRetirement)throw new Error('New-only retirement reader unavailable');
-    const i=await this.inventory(),p=await this.effects.control.legacyRetirement();
-    if(i.legacy.length || !validRetirementProof(p) || p.observedAt>this.effects.now()+1000 || this.effects.now()-p.observedAt>60_000)throw new Error('Legacy startup or consumer not retired');
-    if(this.retirementDefinition && (p.taskPresent!==this.retirementDefinition.taskPresent || p.definitionSha256!==this.retirementDefinition.definitionSha256))throw new Error('Retired task definition changed');
+    this.retirementFailure={cause:'inventory_unavailable'};
+    let i=await this.inventory();
+    this.retirementFailure={cause:'proof_unavailable',legacyCount:i.legacy.length};
+    let p=await this.effects.control.legacyRetirement(),ageMs=this.effects.now()-p?.observedAt;
+    // Never admit the future sample. Re-read BOTH independent sources once,
+    // without extending the freshness allowance or accepting a changed task.
+    if(!i.legacy.length && validRetirementProof(p) && ageMs< -1000 &&
+      (!this.retirementDefinition || (this.retirementDefinition.taskPresent===p.taskPresent && this.retirementDefinition.definitionSha256===p.definitionSha256))){
+      const first=p;
+      this.retirementFailure={cause:'inventory_unavailable'};
+      i=await this.inventory();
+      this.retirementFailure={cause:'proof_unavailable',legacyCount:i.legacy.length};
+      p=await this.effects.control.legacyRetirement();ageMs=this.effects.now()-p?.observedAt;
+      if(validRetirementProof(p) && (first.taskPresent!==p.taskPresent || first.definitionSha256!==p.definitionSha256 || first.observedAt===p.observedAt)){
+        this.retirementFailure={cause:first.observedAt===p.observedAt?'future_proof':'definition_changed',legacyCount:i.legacy.length,ageMs,taskState:p.taskState};
+        throw new Error('Retirement resample not independent or inconsistent');
+      }
+    }
+    const cause=i.legacy.length?'legacy_present':!validRetirementProof(p)?'invalid_proof':ageMs< -1000?'future_proof':ageMs>60_000?'expired_proof':
+      this.retirementDefinition && (p.taskPresent!==this.retirementDefinition.taskPresent || p.definitionSha256!==this.retirementDefinition.definitionSha256)?'definition_changed':undefined;
+    if(cause){
+      this.retirementFailure={cause,legacyCount:i.legacy.length,ageMs:Number.isFinite(ageMs)?ageMs:undefined,
+        taskState:['disabled','absent','other'].includes(p?.taskState)?p.taskState:'unknown'};
+      throw new Error(cause==='definition_changed'?'Retired task definition changed':'Legacy startup or consumer not retired');
+    }
+    this.retirementFailure=undefined;
     this.retirementDefinition={taskPresent:p.taskPresent,definitionSha256:p.definitionSha256};
     return p;
   }
@@ -224,6 +250,7 @@ export class DesktopRuntimePort implements SupervisorPort {
       || p.observedAt<Date.parse(this.sharedDesktop.createdAt) || p.observedAt>this.effects.now()+1000 || this.effects.now()-p.observedAt>30_000){await report('receipt_invalid');throw new Error('Owned desktop quit receipt invalid');}
     await report('original_receipt_verified');
     if(this.lost || this.effects.now()>deadline)return;
+    this.verifiedQuitAt=p.observedAt;
     return structuredClone(this.sharedDesktop);
   }
   private listenerChecks(r:any){
@@ -294,21 +321,36 @@ export class DesktopRuntimePort implements SupervisorPort {
     // Keep the first failed observation. Diagnostics never relax fail-closed
     // health, retry reads/mutations, or expose raw errors/private capabilities.
     try{await writeFile(join(this.directory,'runtime-health.failure.json'),JSON.stringify({version:1,runId:this.runId,
-      observedAt:this.effects.now(),reason,...details}),{encoding:'utf8',flag:'wx',mode:0o600});}catch{}
+      observedAt:this.effects.now(),reason,retirement:this.retirementFailure,...details}),{encoding:'utf8',flag:'wx',mode:0o600});}catch{}
     return false;
   }
   private missingConnection(error:unknown):boolean{
     const e=error as NodeJS.ErrnoException;return e?.code==='ENOENT'&&e.path===this.input.host.connectionFile;
   }
-  private validConfigurationWithdrawal(value:any,expected:SharedContext):boolean{
+  private validWithdrawal(value:any,expected:SharedContext):boolean{
     const r=value?.readiness,now=this.effects.now();
     return value?.version===1&&value.runId===this.runId&&value.hostPid===this.owned.host?.pid&&value.reason==='desktop_readiness_changed'
       &&Number.isFinite(value.observedAt)&&value.observedAt>=expected.leaseVerifiedAt&&value.observedAt<=now+1000&&now-value.observedAt<CONFIGURATION_REFRESH_WINDOW_MS
-      &&r?.desktopConnected===true&&r.initialized===true&&r.projectsRead===true&&r.configurationFailures===0&&Number.isSafeInteger(r.revision)&&r.revision>0
+      &&r?.configurationFailures===0&&Number.isSafeInteger(r.revision)&&r.revision>0&&Array.isArray(r.pendingConfiguration);
+  }
+  private validConfigurationWithdrawal(value:any,expected:SharedContext):boolean{
+    const r=value?.readiness;
+    return this.validWithdrawal(value,expected)&&r.desktopConnected===true&&r.initialized===true&&r.projectsRead===true
       &&/^(request|response) (config\/batchWrite|config\/value\/write|experimentalFeature\/enablement\/set)$/.test(r.lastChange??'')
       &&Array.isArray(r.pendingConfiguration)&&r.pendingConfiguration.every((m:unknown)=>['config/batchWrite','config/value/write','experimentalFeature/enablement/set'].includes(m as string));
   }
-  private async healthContext():Promise<void>{
+  private validReconnect(value:any,expected:SharedContext):boolean{
+    if(this.input.host.desktopQuitPolicy!=='stop-with-desktop'||!this.validWithdrawal(value,expected))return false;
+    const d=value.disconnect,r=value.readiness;
+    if(!Number.isSafeInteger(d?.at)||d.at<expected.leaseVerifiedAt||d.at>value.observedAt||
+      !Number.isSafeInteger(d.revision)||d.revision<1)return false;
+    if(r.revision===d.revision)return r.lastChange==='desktop connection closed'&&r.desktopConnected===false&&r.initialized===true
+      &&r.projectsRead===true&&r.configurationObserved===true&&!r.pendingConfiguration.length&&value.observedAt===d.at;
+    return r.revision>d.revision&&r.desktopConnected===true&&(
+      r.lastChange==='desktop initialize'&&r.initialized===false&&r.projectsRead===false&&!r.pendingConfiguration.length
+      ||this.validConfigurationWithdrawal(value,expected));
+  }
+  private async healthContext():Promise<string|undefined>{
     try{this.lastSharedContext=await this.effects.context(this.sharedOwned());return;}catch(firstError){
       const expected=this.lastSharedContext;
       if(!this.missingConnection(firstError)||this.channelMode!=='new-only'||!this.effects.configurationIdentity||!expected?.desktop||!expected.backend
@@ -321,18 +363,26 @@ export class DesktopRuntimePort implements SupervisorPort {
         if(this.lost)throw firstError;await this.effects.pause();
         try{first=await json(`${this.input.host.connectionFile}.invalidation.json`);}catch{throw firstError;}
       }
-      if(!this.validConfigurationWithdrawal(first,expected))throw firstError;
+      const reconnect=first?.disconnect!==undefined;
+      if(!(reconnect?this.validReconnect(first,expected):this.validConfigurationWithdrawal(first,expected)))throw firstError;
+      const pending=reconnect?join(this.directory,'runtime-health.reconnect.pending'):undefined;
+      if(pending)await writeFile(pending,'waiting',{flag:'wx',mode:0o600});
       // Anchor to the first withdrawal, not each subsequent settings write.
-      const until=first.observedAt+CONFIGURATION_REFRESH_WINDOW_MS,trace={version:1,runId:this.runId,hostPid:this.owned.host!.pid,firstObservedAt:first.observedAt,until,
+      const firstObservedAt=reconnect?first.disconnect.at:first.observedAt;
+      const until=firstObservedAt+CONFIGURATION_REFRESH_WINDOW_MS,trace={version:1,runId:this.runId,hostPid:this.owned.host!.pid,firstObservedAt,until,kind:reconnect?'reconnect':'configuration',
         originalErrorSha256:sha(firstError instanceof Error?firstError.message:'NonError'),lastChange:first.readiness.lastChange};
       let freshChecks:Record<string,boolean>|undefined;
-      const report=async(phase:string,error?:unknown)=>{try{await writeFileAtomic(join(this.directory,'runtime-health.configuration-refresh.json'),JSON.stringify({...trace,phase,observedAt:this.effects.now(),...(freshChecks?{freshChecks}:{}),...(error?{errorSha256:sha(error instanceof Error?error.message:'NonError')}:{})}));}catch{}};
+      const report=async(phase:string,error?:unknown)=>{try{await writeFileAtomic(join(this.directory,reconnect?'runtime-health.reconnect.json':'runtime-health.configuration-refresh.json'),JSON.stringify({...trace,phase,observedAt:this.effects.now(),...(freshChecks?{freshChecks}:{}),...(error?{errorSha256:sha(error instanceof Error?error.message:'NonError')}:{})}));}catch{}};
       await report('waiting_for_fresh_connection');
       try{
         while(this.effects.now()<until){
           if(this.lost)throw Error('Configuration wait owner lease lost');
+          try{await readFile(join(this.directory,'stop.request'));throw Error('Connection recovery stop requested');}
+          catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}
           const current=await json(`${this.input.host.connectionFile}.invalidation.json`);
-          if(!this.validConfigurationWithdrawal(current,expected))throw Error('Configuration withdrawal changed or failed');
+          if(reconnect?(!this.validReconnect(current,expected)||current.disconnect.at!==firstObservedAt||current.disconnect.revision!==first.disconnect.revision
+            ||current.readiness.revision<first.readiness.revision):current.disconnect!==undefined||!this.validConfigurationWithdrawal(current,expected))
+            throw Error('Connection withdrawal changed or failed');
           await this.legacyRetirement();await this.effects.configurationIdentity(this.sharedOwned(),expected);
           if(!await this.effects.locksHeld())throw Error('Configuration wait runtime lock lost');
           try{
@@ -340,12 +390,13 @@ export class DesktopRuntimePort implements SupervisorPort {
             const now=this.effects.now();
             freshChecks={hostIdentity:sameProcess(fresh.host,expected.host),desktopIdentity:sameProcess(fresh.desktop,expected.desktop),backendIdentity:sameProcess(fresh.backend,expected.backend),
               endpoints:fresh.endpoint===expected.endpoint&&fresh.backendEndpoint===expected.backendEndpoint,desktopVersion:fresh.desktopVersion===expected.desktopVersion,codexSha:fresh.codexSha256===expected.codexSha256,
-              packageIdentity:fresh.packageIdentityVerified===true,endpointOwnership:fresh.endpointOwnershipVerified===true,newLease:fresh.leaseVerifiedAt>=first.observedAt,
+              packageIdentity:fresh.packageIdentityVerified===true,endpointOwnership:fresh.endpointOwnershipVerified===true,newLease:fresh.leaseVerifiedAt>=current.observedAt&&fresh.leaseVerifiedAt>=first.observedAt,
+              reinitialized:!reconnect||current.readiness.desktopConnected===true&&fresh.leaseVerifiedAt-current.observedAt>=15000,
               freshLease:Number.isFinite(fresh.leaseVerifiedAt)&&fresh.leaseVerifiedAt<=now+1000&&now-fresh.leaseVerifiedAt<=60000,
               toolCatalog:JSON.stringify([...fresh.toolNames].sort())===JSON.stringify([...this.input.snapshot.spec.expectedToolNames].sort()),withinWindow:now<until};
             if(Object.entries(freshChecks).some(([name,passed])=>name!=='withinWindow'&&!passed))throw Error('Configuration wait fresh context differs from original admission');
             if(!freshChecks.withinWindow)throw Error('Configuration refresh exceeded bounded window');
-            this.lastSharedContext=fresh;await report('fresh_connection_verified');return;
+            this.lastSharedContext=fresh;await report('fresh_connection_verified');return pending;
           }catch(e){if(!this.missingConnection(e))throw e;}
           await this.effects.pause();
         }
@@ -358,21 +409,33 @@ export class DesktopRuntimePort implements SupervisorPort {
     let stage:'retirement'|'shared_context'|'listener'|'locks'='retirement';
     try{
       if(this.channelMode==='new-only')await this.legacyRetirement();
-      stage='shared_context';await this.healthContext();
+      stage='shared_context';const pending=await this.healthContext();
       stage='listener';if(!this.owned.listener)return this.healthFailure('listener_not_owned');
       const marker=await json(join(this.directory,'listener.ready.json')),checks=this.listenerChecks(marker);
       if(!Object.values(checks).every(Boolean)&&!await this.awaitListenerRecovery(marker))return this.healthFailure('listener_not_ready',{stage,checks});
       stage='locks';if(!await this.effects.locksHeld())return this.healthFailure('runtime_locks_lost',{stage});
+      if(this.lost)return this.healthFailure('broker_owner_lease_lost');
+      if(pending)await unlink(pending);
       return true;
     }catch(e){return this.healthFailure('health_read_failed',{stage,errorSha256:sha(e instanceof Error?e.message:'NonError')});}
   }
+  private async concurrentHostExit(identity:ProcessIdentity){
+    if(this.lost || !this.verifiedQuitAt || !this.owned.host || !sameProcess(this.owned.host,identity) || !this.owned.broker)return false;
+    const i=await this.inventory();
+    if(i.legacy.length || i.desktop.length || i.host.length || i.listener.length || i.broker.length!==1 || !sameProcess(i.broker[0]!,this.owned.broker))return false;
+    const exit=await json(join(this.directory,'host.exit.json')).catch(()=>undefined);
+    return !this.lost && exit?.version===1 && exit.runId===this.runId && exit.role==='host' && exit.pid===identity.pid &&
+      exit.code===0 && exit.signal===null && Date.parse(exit.exitedAt)>=this.verifiedQuitAt && Date.parse(exit.exitedAt)<=this.effects.now()+1000;
+  }
   private async stop(role:'host'|'listener',identity:ProcessIdentity){
-    await this.effects.control.testIdentity(role,identity);
+    try{await this.effects.control.testIdentity(role,identity);}
+    catch(e){if(role==='host' && await this.concurrentHostExit(identity))return;throw e;}
     await this.intent(`stop-${role}`,{version:1,runId:this.runId,identity});
     const path=role==='host'?`${this.input.host.connectionFile}.stop`:`${this.input.topics.registryFile}.stop`;
     await writeFile(path,'Supervisor requested graceful stop','utf8');
     const deadline=this.effects.now()+(role==='host'?190_000:60_000);
     while(this.effects.now()<deadline){const i=await this.inventory();if(!i[role].length)return;if(i[role].length!==1 || !sameProcess(i[role][0]!,identity))throw new Error('Owned runtime replaced during stop');await this.effects.pause();}
+    if(role==='host' && await this.concurrentHostExit(identity))return;
     throw new Error('Graceful runtime stop deadline exceeded');
   }
   stopListener(identity:ProcessIdentity){return this.stop('listener',identity);}

@@ -9,9 +9,11 @@ export async function assertListenerSubmissionOpen(env=process.env):Promise<void
   const path=env.BRIDGE_SUPERVISOR_READY_FILE,runId=env.BRIDGE_SUPERVISOR_RUN_ID,owner=env.BRIDGE_SUPERVISOR_OWNER_LEASE_FILE;
   if(!path&&!runId&&!owner)return;
   if(!path||!isAbsolute(path)||!runId||!/^[a-f0-9-]{36}$/.test(runId))throw Error('Invalid listener supervisor handshake');
-  try{await readFile(join(dirname(path),'runtime-health.failure.json'));}
-  catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return;throw Error('消息服务状态无法核验，未提交新请求。');}
-  throw Error('消息服务正在暂停，未提交新请求；请保留原消息并核对运行状态。');
+  for(const file of ['runtime-health.reconnect.pending','runtime-health.failure.json']){
+    try{await readFile(join(dirname(path),file));}
+    catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')continue;throw Error('消息服务状态无法核验，未提交新请求。');}
+    throw Error('消息服务正在暂停，未提交新请求；请保留原消息并核对运行状态。');
+  }
 }
 /** Optional supervisor handshake. Existing standalone listeners are unchanged.
  * This contains identity/scope only; never auth, prompts or message results. */
