@@ -440,7 +440,11 @@ describe('durable single-group controller',()=>{
     await second.idle();
     await second.shutdown();
     expect(out.sent).toEqual([expected,expected]);
-    expect(await readFile(config().stateFile,'utf8')).not.toContain('private');
+    // macOS records the legitimate project path under /private/var.
+    // Check both withheld payloads across the entire persisted ledger.
+    const persisted = await readFile(config().stateFile,'utf8');
+    expect(persisted).not.toContain('private deferred');
+    expect(persisted).not.toContain('private hidden');
     expect(rpc.calls.filter(c=>c.method==='thread/queue/add')).toHaveLength(1);
   });
   it('persists final result on delivery loss and never reruns the model for /result',async()=>{
