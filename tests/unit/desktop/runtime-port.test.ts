@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DesktopRuntimePort,type RuntimeEffects } from '../../../src/desktop/runtime-port';
 import { readDesktopToolConfig } from '../../../src/desktop/backend';
+import { assertListenerSubmissionOpen } from '../../../src/desktop/listener-ready';
 import { DesktopSupervisor,SupervisorJournal,type ProcessIdentity,type SupervisorState } from '../../../src/desktop/supervisor';
 let dir:string;const ports:DesktopRuntimePort[]=[];
 beforeEach(async()=>{dir=await mkdtemp(join(tmpdir(),'runtime-port-'));});
@@ -189,6 +190,85 @@ it('keeps the original running desktop through a settings gap and requires new a
   const trace=JSON.parse(await readFile(join(dir,'runtime-health.configuration-refresh.json'),'utf8'));expect(trace.phase).toBe('fresh_connection_verified');expect(trace.until-trace.firstObservedAt).toBe(60000);
   await expect(readFile(join(dir,'runtime-health.failure.json'))).rejects.toMatchObject({code:'ENOENT'});
 });
+async function disconnectHarness(){
+  const h=await configurationHarness();
+  h.input.host.desktopQuitPolicy='stop-with-desktop';
+  h.withdrawal.disconnect={at:h.clock(),revision:2};
+  Object.assign(h.withdrawal.readiness,{lastChange:'desktop connection closed',desktopConnected:false,configurationObserved:true,pendingConfiguration:[]});
+  await h.publish();
+  const reinitialize=async()=>{
+    h.withdrawal.observedAt=h.clock();
+    Object.assign(h.withdrawal.readiness,{revision:3,lastChange:'desktop initialize',desktopConnected:true,initialized:false,projectsRead:false,configurationObserved:false});
+    await h.publish();
+  };
+  const submit=()=>assertListenerSubmissionOpen({BRIDGE_SUPERVISOR_READY_FILE:join(dir,'listener.ready.json'),BRIDGE_SUPERVISOR_RUN_ID:runId});
+  return {...h,reinitialize,submit};
+}
+it.each([true,false])('requires a new verified lease after a desktop disconnect (fast reconnect %s)',async fast=>{
+  const h=await disconnectHarness(),pause=h.effects.pause,start=h.clock();
+  if(fast){h.advance(1);await h.reinitialize();}
+  h.effects.pause=async()=>{
+    await expect(h.submit()).rejects.toThrow('暂停');
+    await pause();
+    if(!fast&&h.clock()-start===1000)await h.reinitialize();
+    if(h.clock()-start>=17000)h.refresh();
+  };
+  expect(await h.port.health()).toBe(true);
+  await h.submit();
+  expect(h.events).toContain('liveOriginalIdentity');
+  expect(h.events).toContain('refreshedCatalog');
+  expect(h.events.filter(x=>x.startsWith('launch:'))).toHaveLength(3);
+  expect(JSON.parse(await readFile(join(dir,'runtime-health.reconnect.json'),'utf8'))).toMatchObject({phase:'fresh_connection_verified',firstObservedAt:start});
+});
+it.each(['quit','owner','stop','unmanaged','missingClose','deadline','noInitialize','earlyLease','catalog','lock','replacedClose'])('keeps submissions closed on %s during desktop reconnect',async kind=>{
+  const h=await disconnectHarness(),start=h.clock(),pause=h.effects.pause;
+  if(kind==='quit')h.effects.configurationIdentity=async()=>{throw Error('Desktop exited');};
+  if(kind==='stop')await writeFile(join(dir,'stop.request'),'stop','utf8');
+  if(kind==='unmanaged')delete h.input.host.desktopQuitPolicy;
+  if(kind==='missingClose'){delete h.withdrawal.disconnect;await h.publish();}
+  if(kind==='deadline'){h.advance(59000);await h.reinitialize();}
+  h.effects.pause=async()=>{
+    await pause();
+    if(kind==='owner')(h.port as any).lost=true;
+    if(kind==='lock')h.badLocks();
+    if(kind!=='noInitialize'&&kind!=='deadline')await h.reinitialize();
+    if(kind==='replacedClose'){h.withdrawal.disconnect.at++;await h.publish();}
+    if(kind==='catalog')h.original.toolNames=['unexpected'];
+    if(kind!=='earlyLease'){h.advance(15000);await pause();}
+    h.refresh();
+  };
+  expect(await h.port.health()).toBe(false);
+  await expect(h.submit()).rejects.toThrow('暂停');
+  if(kind==='quit'||kind==='stop')expect(h.clock()).toBe(start);
+  expect(h.events).not.toContain('packageRestore');
+});
+it.each(['fresh','changed','legacy','same_time'])('rechecks both samples after a future retirement timestamp: %s',async kind=>{
+  const h=await configurationHarness(),read=h.effects.control.legacyRetirement!;
+  let calls=0;
+  h.effects.control.legacyRetirement=async()=>{
+    const p=await read();
+    if(++calls===1){
+      if(kind==='legacy')h.inventory.legacy.push(h.ids.legacy);
+      return {...p,observedAt:h.clock()+1550};
+    }
+    if(kind==='same_time'){h.advance(1550);return {...p,observedAt:h.clock()};}
+    return kind==='changed'?{...p,definitionSha256:'f'.repeat(64)}:p;
+  };
+  if(kind==='fresh')expect((await h.port.legacyRetirement()).observedAt).toBe(h.clock());
+  else await expect(h.port.legacyRetirement()).rejects.toThrow();
+  expect(calls).toBe(2);
+});
+it.each(['legacy_present','expired_proof','future_proof','invalid_proof','definition_changed'])('records a redacted retirement reason for %s',async cause=>{
+  const h=await configurationHarness();
+  if(cause==='legacy_present')h.inventory.legacy.push(h.ids.legacy);
+  h.effects.control.legacyRetirement=async()=>({version:1,observedAt:h.clock()+(cause==='expired_proof'?-60001:cause==='future_proof'?1001:0),
+    retired:cause!=='invalid_proof',taskPresent:true,taskEnabled:false,taskState:'disabled',
+    definitionSha256:(cause==='definition_changed'?'f':'b').repeat(64),raw:'PRIVATE_TASK'});
+  expect(await h.port.health()).toBe(false);
+  const bytes=await readFile(join(dir,'runtime-health.failure.json'),'utf8');
+  expect(JSON.parse(bytes)).toMatchObject({stage:'retirement',retirement:{cause}});
+  expect(bytes).not.toContain('PRIVATE_TASK');
+});
 it('allows one diagnostic publication recheck after admission has already been withdrawn',async()=>{
   const h=await configurationHarness();await rm(`${h.input.host.connectionFile}.invalidation.json`);const pause=h.effects.pause;
   h.effects.pause=async()=>{await pause();await h.publish();h.refresh();};expect(await h.port.health()).toBe(true);
@@ -300,6 +380,24 @@ async function managedQuitHarness(){
   const receipt=(extra={})=>writeFile(`${h.input.host.connectionFile}.desktop-exit.json`,JSON.stringify({version:1,runId,hostPid:4,desktopPid:5,backendPid:88,observedAt:h.clock(),exitCode:0,verifiedOnce:true,backendWasRunning:true,...extra}),'utf8');
   return {...h,receipt};
 }
+it.each(['gone','deadline','live','replaced','bad_exit','missing','legacy','wrong_run','no_quit'])('only accepts a proven concurrent clean host exit: %s',async kind=>{
+  const h=await managedQuitHarness();
+  h.inventory.desktop=[];
+  if(kind!=='no_quit'){await h.receipt();expect(await h.port.desktopQuit()).toEqual(h.ids.shared);}
+  h.inventory.listener=[];
+  const finish=async()=>{
+    h.inventory.host=kind==='live'?[h.ids.host]:kind==='replaced'?[h.ids.ordinary]:[];
+    if(kind==='legacy')h.inventory.legacy.push(h.ids.legacy);
+    if(kind!=='missing')await writeFile(join(dir,'host.exit.json'),JSON.stringify({version:1,runId:kind==='wrong_run'?'other':runId,role:'host',pid:4,code:kind==='bad_exit'?1:0,signal:null,exitedAt:new Date(h.clock()).toISOString()}),'utf8');
+  };
+  if(kind==='deadline'){
+    h.effects.control.inventory=async()=>structuredClone(h.inventory);
+    h.effects.pause=async()=>{h.advance(190000);await finish();};
+  }else h.effects.control.testIdentity=async()=>{await finish();throw Error('identity changed');};
+  if(kind==='gone'||kind==='deadline')await expect(h.port.stopHost(h.ids.host)).resolves.toBeUndefined();
+  else await expect(h.port.stopHost(h.ids.host)).rejects.toThrow();
+  if(kind!=='deadline')await expect(readFile(`${h.input.host.connectionFile}.stop`)).rejects.toMatchObject({code:'ENOENT'});
+});
 it('keeps healthy polling immediate but awaits the original clean receipt after a tool-pipe failure while the GUI is still present',async()=>{
   const h=await managedQuitHarness(),started=h.clock(),pause=h.effects.pause;let waits=0;
   expect(await h.port.desktopQuit()).toBeUndefined();expect(h.clock()).toBe(started);

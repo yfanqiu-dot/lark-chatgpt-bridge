@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { DesktopRpc, RpcError, type RpcMessage } from './rpc';
 import type { DesktopConfig } from './config';
 import { desktopToolOverrides } from './resume-tools';
+import { desktopHistoryItem } from './history-item';
 
 export interface Approval { token: string; requestId: string | number; threadId: string; turnId: string; method: string; description: string; decisions: string[]; submitted?: boolean }
 export interface TurnResult { turnId: string; status: 'completed' | 'interrupted' | 'failed'; text: string }
@@ -332,7 +333,7 @@ export class DesktopBackend {
       if (!Array.isArray(page.data)) throw new Error('Invalid full item page');
       for (const entry of page.data) {
         if (entry.turnId !== turnId || !entry.item) throw new Error('Item belongs to unexpected turn');
-        items.push(entry.item);
+        items.push(desktopHistoryItem(entry));
       }
       cursor = page.nextCursor ?? undefined;
       if (cursor && seen.has(cursor)) throw new Error('Repeated item cursor'); if (cursor) seen.add(cursor);

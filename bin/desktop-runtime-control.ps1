@@ -10,6 +10,7 @@ param(
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $taskConfig=Get-Content -LiteralPath $ConfigFile -Encoding UTF8 | ConvertFrom-Json
+$taskTopicsEntry=Join-Path $PSScriptRoot 'lark-chatgpt-topics.mjs'
 if($taskConfig.version -ne 1 -or $taskConfig.legacy.profile -notmatch '^[\w-]+$' -or $taskConfig.legacy.scheduledTaskName -notmatch '^[\w.-]+$'){throw 'Invalid runtime control configuration'}
 if($taskConfig.legacyTaskOperationsAllowed -eq $false -and ($Action -in @('DisableTask','RestoreTask','StartLegacy') -or ($Action -eq 'StopOwned' -and $Role -eq 'legacy'))){throw 'New-only runtime forbids legacy task or process mutations'}
 foreach($taskPath in @($taskConfig.desktopExe,$taskConfig.legacy.executable,$taskConfig.legacy.entryPoint)){
@@ -214,7 +215,18 @@ function Get-Role($process){
   if((Has-Argument $process.CommandLine $taskConfig.legacy.entryPoint) -and (Has-Argument $process.CommandLine 'run') -and $process.CommandLine -match ('(?:^|\s)--profile\s+"?'+[regex]::Escape($taskConfig.legacy.profile)+'"?(?:\s|$)')){return 'legacy'}
   # Count foreign installs of desktop hosts/listeners as conflicts as well.
   if($process.CommandLine -match '(?:lark-chatgpt-host\.mjs|desktop-host\.js)["\s]'){return 'host'}
-  if($process.CommandLine -match '(?:lark-chatgpt-(topics|bridge)\.mjs|desktop(?:-topics)?\.js)["\s]'){return 'listener'}
+  if($process.CommandLine -match '(?:lark-chatgpt-(topics|bridge)\.mjs|desktop(?:-topics)?\.js)["\s]'){
+    # Compatibility for the old, exact preview invocation of this installation.
+    # Never suppress a run command, extra Node options, or a different installation.
+    if($taskTopicsEntry -and $process.ExecutablePath -eq $taskConfig.legacy.executable){
+      $nodePath=[regex]::Escape($taskConfig.legacy.executable)
+      $topicsPath=[regex]::Escape($taskTopicsEntry)
+      $prefix='^(?i:"'+$nodePath+'"|'+$nodePath+'|node(?:\.exe)?)\s+(?i:"'+$topicsPath+'"|'+$topicsPath+')\s+'
+      $previewArgs='(?:"[^"\r\n]+"|[^\s"]+)\s+--sync-preview\s+oc_[a-zA-Z0-9]+(?:\s+[a-f0-9]{12})?\z'
+      if($process.CommandLine -cmatch ($prefix+$previewArgs)){return $null}
+    }
+    return 'listener'
+  }
   return $null
 }
 function Resolve-ProcessMetadata($process){

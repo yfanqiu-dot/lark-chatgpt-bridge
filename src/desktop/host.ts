@@ -81,13 +81,17 @@ export async function checkAppServer(cfg: HostConfig): Promise<void> {
   try {await server.ready();}
   finally {if(!await stopOwnedChild(server.child))throw new Error('App Server preflight child did not exit');}
 }
-async function stopOwnedChild(child?: ReturnType<typeof spawn>): Promise<boolean> {
-  if(!child || child.exitCode!==null || child.signalCode!==null || !child.pid)return true;
-  return new Promise(resolve=>{
+export async function stopOwnedChild(child?: ReturnType<typeof spawn>): Promise<boolean> {
+  if(!child)return true;
+  const exited=child.exitCode!==null || child.signalCode!==null || !child.pid || await new Promise<boolean>(resolve=>{
     const timer=setTimeout(()=>{child.removeListener('exit',done);resolve(false);},5000);
     const done=()=>{clearTimeout(timer);resolve(true);};
     child.once('exit',done);child.kill();
   });
+  // A descendant may retain the writer after the direct child has exited.
+  // This channel only drains startup diagnostics and is not an exit proof.
+  if(exited)child.stderr?.destroy();
+  return exited;
 }
 export async function validateHostConfig(raw: HostConfig): Promise<HostConfig> {
   if(raw.desktopQuitPolicy!==undefined && raw.desktopQuitPolicy!=='stop-with-desktop')throw new Error('Invalid desktop quit policy');
@@ -122,7 +126,7 @@ export async function registeredTopicBinding(cfg: HostConfig, threadId: string, 
 }
 
 /** Owns only its child server/desktop. Start with the ordinary desktop closed. */
-export async function runDesktopHost(cfg: HostConfig): Promise<void> {
+export async function runDesktopHost(cfg: HostConfig): Promise<'managed-closed'|undefined> {
   if(process.platform!=='win32')throw new Error('Desktop host currently requires Windows');
   const env=cleanDesktopEnvironment(process.env);
   const running=await exec('powershell.exe',['-NoProfile','-NonInteractive','-Command',"$ErrorActionPreference='Stop'; @(Get-CimInstance Win32_Process -Filter \"Name = 'ChatGPT.exe'\" | Where-Object { $_.ExecutablePath -like '*OpenAI.Codex_*' -and $_.CommandLine -notmatch '--type=' }).Count"],{windowsHide:true,env,timeout:20_000});
@@ -137,8 +141,16 @@ export async function runDesktopHost(cfg: HostConfig): Promise<void> {
   let stopping=false;
   let cleanDesktopQuit=false;
   let leaseWrites: Promise<void> = Promise.resolve();
+  let disconnect:{at:number;revision:number}|undefined;
   const invalidate = (snapshot?: ReadinessSnapshot, reason: 'desktop_readiness_changed'|'host_starting'|'lease_refresh_failed' = 'desktop_readiness_changed', errorSha256?: string) => {
-    const evidence={version:1,runId:process.env.BRIDGE_SUPERVISOR_RUN_ID??null,hostPid:process.pid,observedAt:Date.now(),reason,readiness:snapshot??null,...(errorSha256?{errorSha256}:{})};
+    if(stopping)return;
+    const observedAt=Date.now();
+    // Keep the original deadline even if initialize replaces the close evidence between polls.
+    if(snapshot?.lastChange==='desktop connection closed' && snapshot.initialized && snapshot.projectsRead
+      && snapshot.configurationObserved && !snapshot.configurationFailures && !disconnect){
+      disconnect={at:observedAt,revision:snapshot.revision};
+    }
+    const evidence={version:1,runId:process.env.BRIDGE_SUPERVISOR_RUN_ID??null,hostPid:process.pid,observedAt,reason,readiness:snapshot??null,disconnect,...(errorSha256?{errorSha256}:{})};
     leaseWrites=leaseWrites.then(async()=>{
       // Withdraw first. Diagnostic I/O never keeps an obsolete lease alive or
       // supplies an alternative readiness proof. No request/response bodies.
@@ -187,6 +199,7 @@ export async function runDesktopHost(cfg: HostConfig): Promise<void> {
     proxy=new WebSocketServer({host:proxyUrl.hostname.replace(/[\[\]]/g,''),port:Number(proxyUrl.port),maxPayload:8*1024*1024});
     await new Promise<void>((resolve,reject)=>{proxy!.once('listening',resolve);proxy!.once('error',reject);});
     proxy.on('connection',down=>{
+      if(stopping){down.terminate();return;}
       const up=new WebSocket(cfg.backendEndpoint);children.add(down);children.add(up);
       const queue:Array<{data:Buffer;binary:boolean}>=[];let queueBytes=0,inFlightBytes=0;
       let forwarding=Promise.resolve();
@@ -261,6 +274,7 @@ export async function runDesktopHost(cfg: HostConfig): Promise<void> {
           leaseWrites=leaseWrites.then(async()=>{
             if(!readiness.canLease(revision) || stopping)return;
             await writeFileAtomic(cfg.connectionFile,lease);
+            if(readiness.canLease(revision))disconnect=undefined;
             if(!verifiedOnce){verifiedOnce=true;console.log('Shared desktop and tool catalog ready.');}
           });
           await leaseWrites;
@@ -286,17 +300,38 @@ export async function runDesktopHost(cfg: HostConfig): Promise<void> {
     process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);
     // Remove only the lease owned by this host; never touch conversation storage.
     stopping=true;
-    await leaseWrites.catch(()=>{});
-    await rm(cfg.connectionFile,{force:true});
-    const desktopStopped=desktop?await desktop.stop().catch(e=>{console.error('Owned desktop stop failed:',String(e));return false;}):true;
-    for(const c of children)c.terminate();proxy?.close();
-    const serverStopped=await stopOwnedChild(server);
-    await rm(`${cfg.connectionFile}.stop`,{force:true});
+    const trace=async(stage:string)=>{
+      if(!cleanDesktopQuit)return;
+      try{await writeFileAtomic(`${cfg.connectionFile}.host-shutdown.json`,JSON.stringify({version:1,stage,observedAt:Date.now(),
+        runId:process.env.BRIDGE_SUPERVISOR_RUN_ID,hostPid:process.pid,desktopPid:desktop?.pid,backendPid:server.pid,
+        activeResources:process.getActiveResourcesInfo().length}));}catch{console.error('Host shutdown diagnostic unavailable');}
+    };
     try{
+      await trace('withdrawing');
+      await leaseWrites.catch(()=>{});
+      await rm(cfg.connectionFile,{force:true});
+      const desktopStopped=desktop?await desktop.stop().catch(e=>{console.error('Owned desktop stop failed:',String(e));return false;}):true;
+      await trace('stopping_backend');
+      for(const c of children)c.terminate();
+      const closed=new Promise<boolean>(resolve=>{
+        if(!proxy){resolve(true);return;}
+        const timer=setTimeout(()=>resolve(false),5000);
+        proxy.close(error=>{clearTimeout(timer);resolve(!error);});
+      });
+      const serverStopped=await stopOwnedChild(server);
+      const proxyStopped=await closed;
+      await rm(`${cfg.connectionFile}.stop`,{force:true});
+      if(cleanDesktopQuit && (!desktopStopped || !serverStopped || !proxyStopped)){
+        await trace(!desktopStopped?'desktop_unconfirmed':!serverStopped?'backend_unconfirmed':'proxy_unconfirmed');
+        throw new Error('Managed desktop shutdown incomplete');
+      }
+      await trace('releasing_lock');
       if(!cleanDesktopQuit && desktop?.pid && desktopStopped && serverStopped)await restoreOrdinaryDesktop(cfg);
       else console.log('Shared host stopped. Check remaining owned processes before opening Codex normally.');
     }finally{await release();}
+    await trace('released');
   }
+  return cleanDesktopQuit?'managed-closed':undefined;
 }
 
 async function main() {
@@ -329,7 +364,7 @@ async function main() {
     if(matches.length!==1)throw new Error('Desktop tool catalog is not uniquely identified');
     console.log(JSON.stringify({ok:true,desktopVersion:cfg.desktopVersion,...matches[0],businessToolsExecuted:0}));return;
   }
-  await runDesktopHost(cfg);
+  return runDesktopHost(cfg);
 }
 // Separate entry module keeps imports safe for tests.
 export { main as desktopHostMain };

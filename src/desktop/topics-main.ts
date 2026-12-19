@@ -11,9 +11,16 @@ import { DesktopController } from './controller';
 import { DesktopLedger } from './ledger';
 import { approvalCard, resolvedCard } from './cards';
 import { desktopInbound } from './inbound';
+import { intakeChannel } from './intake-channel';
+import { intakePath, TopicIntake, trace } from './topic-intake';
 import { parseTopicConfig, TopicRegistry, topicChatEnabled, validateTopicScope, topicChannelPolicy } from './topics';
 import { TopicProvisioner } from './topic-provisioner';
-import { CodexTopicResources, topicResources } from './topic-resources';
+import { CodexTopicResources, FeishuTopicResources, topicResources } from './topic-resources';
+import { DesktopSync } from './desktop-sync';
+import { ReviewCards } from './review-cards';
+import { historyReader } from './sync-history';
+import { syncPath } from './sync-journal';
+import { preview, verifyTarget } from './sync-preview';
 import { TopicRouter,topicDesktopConfig } from './topic-router';
 import { TopicArchive } from './topic-archive';
 import { ApprovalJournal } from './approval-journal';
@@ -22,6 +29,12 @@ import {ListenerTransport} from './listener-transport';
 
 async function main(): Promise<void> {
   const [configPath, mode, requestId, resourceId] = process.argv.slice(2);
+  if(configPath && mode==='--sync-preview') {
+    if(!requestId || process.argv.length>6) throw Error('Expected --sync-preview <chatId> [shortId]');
+    const config=parseTopicConfig(JSON.parse(await readFile(configPath,'utf8')));
+    console.log(await preview(config,requestId,resourceId).catch(()=>{throw Error('无法核验预览，请核对绑定、运行状态及答复显示权限。');}));
+    return;
+  }
   if (!configPath || !['--check','--run','--stop','--repair-thread','--repair-chat'].includes(mode ?? '')) throw new Error('Usage: lark-chatgpt-topics <config.json> --check|--run|--stop|--repair-thread <messageId> <threadId>|--repair-chat <messageId> <chatId> (Node.js >=22)');
   const config = parseTopicConfig(JSON.parse(await readFile(configPath, 'utf8')));
   if (mode === '--stop') {
@@ -69,6 +82,42 @@ async function main(): Promise<void> {
     policy:topicChannelPolicy(config),safety:{chatQueue:{enabled:false}},outbound:desktopOutboundConfig,respectProxyEnv:true,httpTimeoutMs:30_000,
     keepalive:{enabled:true}});
   const transport=new ListenerTransport(()=>channel.getConnectionStatus());
+  const profiles=new Map(config.experience?.bindings.map(b=>[b.chatId,b]));
+  const shares=new FeishuTopicResources(config,secret);
+  const reviewCards=new Map<string,ReviewCards>();
+  function desktopSync(ledger:DesktopLedger) {
+    const b=ledger.binding;
+    const syncMode=profiles.get(b.chatId)?.desktopSync;
+    const row=registry.all().find(r=>r.chatId===b.chatId && r.threadId===b.threadId);
+    if(!syncMode || !row) return;
+    const validate=()=>verifyTarget(configPath!,config,b,row.requestId,syncMode);
+    const history=historyReader(b,config);
+    const sync=new DesktopSync(syncPath(config.registryFile,b.chatId),syncMode,ledger,{
+      ready:state=>{
+        if(syncMode!=='manual' || !profiles.get(b.chatId)?.shareCard)return;
+        const review=new ReviewCards(sync,b,{
+          publish:async card=>(await channel.send(b.chatId,{card})).messageId,
+          update:async (id,card)=>{await channel.updateCard(id,card);},
+        });
+        reviewCards.set(b.chatId,review);
+        void review.listen(state).catch(()=>console.error('Local share card endpoint unavailable'));
+      },
+      history:async read=>{await validate();return history(read);},
+      guard:async()=>{
+        await shares.verifyShareAudience(b.chatId);
+        await validate();
+        await assertListenerSubmissionOpen();
+        if(transport.snapshot().phase!=='ready') throw Error('Sharing paused');
+      },
+      send:text=>shares.sendDesktopText(b.chatId,text),
+    });
+    return sync;
+  }
+  function intake(chatId:string) {
+    const profile=profiles.get(chatId);
+    return profile ? new TopicIntake(intakePath(config.registryFile,chatId),profile,
+      intakeChannel(channel,chatId,config.ownerOpenId)) : undefined;
+  }
   const cards = new ApprovalJournal(`${config.registryFile}.approvals.json`, {appId:config.appId,ownerOpenId:config.ownerOpenId,entryChatId:config.entryChatId}, {
     send:async(chatId,request,replyTo,replyInThread)=>(await channel.send(chatId,{card:approvalCard(request)},{replyTo,replyInThread})).messageId,
     close:async messageId=>{await channel.updateCard(messageId,resolvedCard());},
@@ -78,17 +127,42 @@ async function main(): Promise<void> {
     const bound=topicDesktopConfig(config,row);
     await new DesktopLedger(bound.stateFile,{appId:bound.appId,chatId:bound.chatId,ownerOpenId:bound.ownerOpenId,projectId:bound.projectId,projectRoot:bound.projectRoot,threadId:bound.threadId}).load();
   }),
-    bound => new DesktopController(bound,new DesktopLedger(bound.stateFile,{appId:bound.appId,chatId:bound.chatId,ownerOpenId:bound.ownerOpenId,projectId:bound.projectId,projectRoot:bound.projectRoot,threadId:bound.threadId}),new DesktopBackend(bound,{beforeSubmission:async cancelled=>{await transport.waitReady(cancelled);await readDesktopToolConfig(bound);await assertListenerSubmissionOpen();}}),{
+    bound => {
+      const ledger=new DesktopLedger(bound.stateFile,{appId:bound.appId,chatId:bound.chatId,ownerOpenId:bound.ownerOpenId,projectId:bound.projectId,projectRoot:bound.projectRoot,threadId:bound.threadId});
+      return new DesktopController(bound,ledger,new DesktopBackend(bound,{beforeSubmission:async cancelled=>{await transport.waitReady(cancelled);await readDesktopToolConfig(bound);await assertListenerSubmissionOpen();}}),{
       send,
       approval:(chatId,request,replyTo,replyInThread)=>cards.publish(chatId,request,replyTo,replyInThread),
       resolved:token=>cards.resolved(token),
       cardStatus:chatId=>cards.pending(chatId),
-    }),{send},row=>archive.sync(row));
+      },intake(bound.chatId),desktopSync(ledger));
+    },{send},row=>archive.sync(row));
   let readyResolve!:()=>void,readyReject!:(error:unknown)=>void;
   const ready=new Promise<void>((resolve,reject)=>{readyResolve=resolve;readyReject=reject;});void ready.catch(()=>{});
   channel.on({
-    message:async msg=>{try{await ready;}catch{return;}const inbound=desktopInbound(msg,channel.botIdentity?.openId);if(inbound)await router.receive(inbound).catch(e=>console.error('Topic intake failed:',String(e)));},
-    cardAction:async evt=>{try{await ready;}catch{return;}const value=evt.action.value as {desktopApproval?:unknown;decision?:unknown};if(typeof value?.desktopApproval!=='string'||typeof value.decision!=='string')return;
+    message:async msg=>{
+      const enhanced=profiles.has(msg.chatId);
+      if(enhanced) trace(msg.messageId,'callback',msg.rawContentType);
+      try{await ready;}catch{if(enhanced)trace(msg.messageId,'startup_failed');return;}
+      const inbound=desktopInbound(msg,channel.botIdentity?.openId,enhanced,profiles.get(msg.chatId)?.attachments==='documents');
+      if(enhanced && inbound) {
+        const reason=inbound.isBot?'bot':inbound.senderId!==config.ownerOpenId?'other_sender':
+          inbound.chatType==='p2p'?'wrong_channel':!inbound.mentionedBot?'no_mention':undefined;
+        if(reason) trace(msg.messageId,reason);
+      }
+      if(inbound)await router.receive(inbound).catch(()=>enhanced?trace(msg.messageId,'failed'):console.error('Topic intake failed'));
+    },
+    cardAction:async evt=>{try{await ready;}catch{return;}const value=evt.action.value as {desktopApproval?:unknown;decision?:unknown;material?:unknown;action?:unknown};
+      if(value && Object.hasOwn(value,'desktopShare')){
+        if(!reviewCards.get(evt.chatId)?.click(evt))return {toast:{type:'error',content:'无法使用此卡片，请核对身份、群和有效期。'}};
+        return {toast:{type:'info',content:'操作已受理，请查看卡片结果。'}};
+      }
+      if(typeof value?.material==='string' && typeof value.action==='string') {
+        try {
+          await router.material(evt.chatId,evt.operator.openId,value.material,value.action);
+          return {toast:{type:'info',content:'材料操作已登记。'}};
+        } catch {return {toast:{type:'error',content:'材料操作不可用，请核对权限、队列及当前任务状态。'}};}
+      }
+      if(typeof value?.desktopApproval!=='string'||typeof value.decision!=='string')return;
       try{await router.decideFromCard(evt.chatId,evt.operator.openId,value.desktopApproval,value.decision);return{toast:{type:'info',content:'决定已提交，等待服务端确认。'}};}
       catch(e){return{toast:{type:'error',content:String(e)}};}},
     error:e=>{transport.recordError(e);console.error('Feishu channel error recorded; inspect listener connection diagnostics.');},
@@ -98,6 +172,7 @@ async function main(): Promise<void> {
   const shutdown=()=>shutdownPromise??=(async()=>{
     transport.close();
     clearInterval(stopWatcher);clearInterval(archiveWatcher);
+    await Promise.allSettled([...reviewCards.values()].map(r=>r.close()));
     try{await clearReady();}catch{console.error('Listener readiness cleanup failed');process.exitCode=1;}
     try{await router.shutdown();}finally{try{await archive.shutdown();}finally{try{await cards.shutdown();}finally{try{await channel.disconnect();}finally{await rm(`${config.registryFile}.stop`,{force:true});await release();}}}}
   })();

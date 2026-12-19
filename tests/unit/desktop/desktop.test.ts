@@ -8,6 +8,7 @@ import { DesktopLedger, type Binding } from '../../../src/desktop/ledger';
 import { parseDesktopConfig, type DesktopConfig } from '../../../src/desktop/config';
 import { loopbackEndpoint, RpcError, type RpcMessage } from '../../../src/desktop/rpc';
 import { desktopInbound } from '../../../src/desktop/inbound';
+import { TopicIntake } from '../../../src/desktop/topic-intake';
 
 let dir: string;
 beforeEach(async () => { dir = await realpath(await mkdtemp(join(tmpdir(), 'desktop-p1-'))); });
@@ -24,6 +25,9 @@ class FakeRpc implements RpcTransport {
   queueRace = false; queueStay = false; queueDeleted = false; queueReads = 0;
   queueStartError?: Error; queueStartConsumedRace = false; queueStartBusyRace = false;
   extraRequest?: RpcMessage;
+  answerPage: Array<{item: Record<string, unknown>; outputDeferred?: boolean}> = [
+    {item:{type:'agentMessage',phase:'final_answer',text:'actual final'}},
+  ];
   connectCount = 0;
   async connect() { this.connected = true; this.connectCount++; }
   close() { this.connected = false; }
@@ -68,7 +72,7 @@ class FakeRpc implements RpcTransport {
       case 'thread/items/list': result = params.turnId === 'unrelated' ? {data:[]} : params.cursor || !this.pageItems
         ? {data:[...this.steered.map(text=>({turnId:params.turnId,item:{type:'userMessage',content:[{type:'text',text}]}})),
           ...(this.extraDesktopMessage?[{turnId:params.turnId,item:{type:'userMessage',content:[{type:'text',text:'desktop follow-up'}]}}]:[]),
-          {turnId:params.turnId,item:{type:'agentMessage',phase:'final_answer',text:'actual final'}}]}
+          ...this.answerPage.map(entry => ({turnId:params.turnId,...entry}))]}
         : {data:[{turnId:params.turnId,item:{type:'userMessage',clientId:this.lastClientId,content:[{type:'text',text:this.steerIntoDesktop ? 'desktop prompt' : this.lastSubmittedPrompt}]}},
           {turnId:params.turnId,item:{type:'agentMessage',phase:'commentary',text:'not final'}}],nextCursor:'items2'}; break;
       case 'turn/interrupt': this.terminal = 'interrupted'; result = {}; break;
@@ -139,6 +143,33 @@ describe('desktop boundaries and history', () => {
     expect(r).toEqual({turnId:'turn',status:'completed',text:'actual final'});
     expect(rpc.calls.filter(c=>c.method==='thread/queue/add')).toHaveLength(1);
     expect(rpc.calls.find(c=>c.method==='thread/queue/add')?.params).not.toHaveProperty('approvalPolicy');
+  });
+  const notice = '这条答复需要在 Codex 桌面查看。';
+  it.each([
+    ['ordinary', {}, 'answer'],
+    ['explicitly clear', {moderation:{moderated:false,display:null}}, 'answer'],
+    ['moderated', {moderation:{moderated:true}}, notice],
+    ['blocked', {moderation:{moderated:true,display:{mode:'block'}}}, notice],
+    ['hidden', {moderation:{moderated:true,display:{mode:'hide'}}}, notice],
+    ['desktop show', {moderation:{moderated:true,display:{mode:'show'}}}, notice],
+    ['unknown display', {moderation:{moderated:false,display:{mode:'unknown'}}}, notice],
+    ['async delivery', {delivery:'async'}, notice],
+    ['item deferred', {outputDeferred:true}, notice],
+    ['null optional fields', {moderation:null,delivery:null,outputDeferred:false}, 'answer'],
+    ['clear without display', {moderation:{moderated:false}}, 'answer'],
+    ['incomplete moderation', {moderation:{}}, notice],
+    ['future delivery', {delivery:'unknown'}, notice],
+    ['show with additional obligations', {moderation:{moderated:false,display:{mode:'show',version:1,trustedContacts:'check'}}}, notice],
+  ] as const)('projects the paginated final answer for %s', async (_,fields,expected) => {
+    const rpc = new FakeRpc();
+    rpc.answerPage = [{outputDeferred:false,item:{type:'agentMessage',phase:'final_answer',text:'answer',...fields}}];
+    expect((await backend(rpc).execute('question',hooks())).text).toBe(expected);
+  });
+  it('keeps the desktop notice even when a failed turn has no final text', async () => {
+    const rpc = new FakeRpc();
+    rpc.terminal = 'failed';
+    rpc.answerPage = [{outputDeferred:true,item:{type:'agentMessage',phase:'final_answer'}}];
+    expect(await backend(rpc).execute('question',hooks())).toMatchObject({status:'failed',text:notice});
   });
   it('does not resubmit when start response is lost',async()=>{
     const rpc=new FakeRpc();rpc.dropStart=true;
@@ -261,6 +292,26 @@ describe('desktop boundaries and history', () => {
     expect(store.get('mixed')?.error).toContain('其他来源或未确认');
     expect(out.sent[0]).not.toContain('actual final');
   });
+  it.each(['missing-client','image'])('blocks unverifiable %s history without replay or disclosure',async variant=>{
+    const rpc=new FakeRpc(),original=rpc.call.bind(rpc);
+    rpc.call=async <T>(method:string,params?:any):Promise<T>=>{
+      const result=await original<any>(method,params);
+      if(method==='thread/items/list') for(const {item} of result.data) {
+        if(item.type!=='userMessage') continue;
+        if(variant==='missing-client') delete item.clientId;
+        else item.content.push({type:'image',url:'synthetic-image'});
+      }
+      return result;
+    };
+    const store=new DesktopLedger(config().stateFile,binding()),out=replies();
+    const probe=new DesktopBackend(config(),{rpcFactory:()=>rpc,toolConfig:async()=>({}),pollMs:1,queueMissingTimeoutMs:10});
+    const c=new DesktopController(config(),store,probe,out);
+    await c.start();await c.receive(incoming('probe'));await c.idle();
+    expect(store.get('probe')!.state).toBe('uncertain');
+    expect(rpc.calls.filter(x=>x.method==='thread/queue/add')).toHaveLength(1);
+    expect(out.sent.join()).not.toContain('actual final');
+    await c.shutdown();
+  });
   it('resumes known turns without starting another turn',async()=>{
     const rpc=new FakeRpc();await backend(rpc).execute('ignored',hooks(),'turn');
     expect(rpc.calls.some(c=>c.method==='thread/queue/add')).toBe(false);
@@ -313,6 +364,40 @@ describe('durable single-group controller',()=>{
     expect(desktopInbound({...inbound!,resources:[{type:'image'}],mentions:[],rawContentType:'post'})).toBeUndefined();
     expect(desktopInbound({...inbound!,resources:[],mentions:[],rawContentType:'interactive'})).toBeUndefined();
   });
+  it('submits the whole quoted draft exactly once via the original desktop queue',async()=>{
+    const rpc=new FakeRpc(), store=new DesktopLedger(config().stateFile,binding()), out=replies();
+    const updates:string[]=[];
+    const intake=new TopicIntake(join(dir,'intake.json'),{chatId:'oc_test',threadId:'thread',quotedText:true,receipt:'card',gapCheck:'manual'},{
+      async receipt(){return 'card';},async update(_id,p){updates.push(p.text);},
+      async quote(){return {text:'范文标题\n/stop\n独有尾句'};},async history(){return {ids:[],partial:false};},
+    });
+    const c=new DesktopController(config(),store,backend(rpc),out,intake);
+    await c.start();
+    const request={...incoming('original'),content:'参考范文',parentId:'source'};
+    await Promise.all(Array.from({length:10},()=>c.receive(request))); await c.idle();
+    expect(rpc.lastSubmittedPrompt).toContain('> /stop\n> 独有尾句');
+    expect(rpc.lastSubmittedPrompt).toBe(store.get('original')!.prompt);
+    expect(rpc.calls.filter(call=>call.method==='thread/queue/add')).toHaveLength(1);
+    expect(updates.at(-1)).toContain('已送达');
+    expect(out.sent).toHaveLength(1);
+    await c.shutdown();
+  });
+  it('counts one native request, notification and accepted Feishu decision on the bound turn',async()=>{
+    const rpc=new FakeRpc(), store=new DesktopLedger(config().stateFile,binding()), out=replies();
+    rpc.approval=true;
+    const intake=new TopicIntake(join(dir,'intake.json'),{chatId:'oc_test',threadId:'thread',quotedText:true,receipt:'card',gapCheck:'manual'},{
+      async receipt(){return 'card';},async update(){},async quote(){return {text:'引用'};},async history(){return {ids:[],partial:false};},
+    });
+    const c=new DesktopController(config(),store,backend(rpc),out,intake);
+    out.approval=async(chat,a)=>{await c.decideFromCard(chat,config().ownerOpenId,a.token,'accept');};
+    await c.start();
+    try {
+      await c.receive(incoming('review'));await c.idle();
+      expect(intake.status()).toContain('原生请求 1（命令 1');
+      expect(intake.status()).toContain('审批通知 1，飞书决定 1');
+      expect(intake.status()).toContain('可观测交互 1 次');
+    } finally {await c.shutdown();}
+  });
   it('deduplicates message IDs and serially executes three rounds',async()=>{
     const rpc=new FakeRpc();const out=replies();const store=new DesktopLedger(config().stateFile,binding());const c=new DesktopController(config(),store,backend(rpc),out);await c.start();
     await Promise.all(['a','a','b','c'].map(id=>c.receive(incoming(id))));await c.idle();
@@ -329,6 +414,38 @@ describe('durable single-group controller',()=>{
     const store=new DesktopLedger(config().stateFile,binding());await store.load();await store.add({messageId:'old',prompt:'old',replyInThread:false,state:'submitting'});
     const rpc=new FakeRpc();const reloaded=new DesktopLedger(config().stateFile,binding());const c=new DesktopController(config(),reloaded,backend(rpc),replies());await c.start();await c.receive(incoming('new'));await c.idle();
     expect(reloaded.get('old')?.state).toBe('uncertain');expect(reloaded.get('new')?.state).toBe('queued');expect(rpc.calls).toHaveLength(0);
+  });
+  it('sends and persists only projected answers, including /result after a restart', async () => {
+    const rpc = new FakeRpc(), out = replies();
+    const final = {type:'agentMessage',phase:'final_answer'};
+    rpc.answerPage = [
+      {item:{...final,text:'first'}},
+      {outputDeferred:true,item:{...final,outputDeferred:false,text:'private deferred'}},
+      {item:{...final,text:'private hidden',moderation:{moderated:true,display:{mode:'hide'}}}},
+      {item:{...final,text:'last'}},
+    ];
+    const expected = ['first','这条答复需要在 Codex 桌面查看。','这条答复需要在 Codex 桌面查看。','last'].join('\n\n');
+    const start = async () => {
+      const controller = new DesktopController(config(),new DesktopLedger(config().stateFile,binding()),backend(rpc),out);
+      await controller.start();
+      return controller;
+    };
+    const first = await start();
+    await first.receive(incoming('mixed'));
+    await first.idle();
+    await first.shutdown();
+    expect(out.sent).toEqual([expected]);
+    const second = await start();
+    await second.receive({...incoming('fetch'),content:'/result mixed'});
+    await second.idle();
+    await second.shutdown();
+    expect(out.sent).toEqual([expected,expected]);
+    // macOS records the legitimate project path under /private/var.
+    // Check both withheld payloads across the entire persisted ledger.
+    const persisted = await readFile(config().stateFile,'utf8');
+    expect(persisted).not.toContain('private deferred');
+    expect(persisted).not.toContain('private hidden');
+    expect(rpc.calls.filter(c=>c.method==='thread/queue/add')).toHaveLength(1);
   });
   it('persists final result on delivery loss and never reruns the model for /result',async()=>{
     const rpc=new FakeRpc();const out=replies();out.send=async()=>{throw new Error('receipt lost');};const store=new DesktopLedger(config().stateFile,binding());const c=new DesktopController(config(),store,backend(rpc),out);await c.start();await c.receive(incoming('a'));await c.idle();

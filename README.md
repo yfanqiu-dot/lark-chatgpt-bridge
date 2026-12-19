@@ -4,7 +4,7 @@
 
 ![Feishu, QIU Bridge and real Codex conversations; an illustrative workflow](docs/images/overview.png)
 
-[中文介绍](README.zh.md) · [Download v1.0.0](https://github.com/yfanqiu-dot/lark-chatgpt-bridge/releases/tag/v1.0.0) · [Installation](README.desktop.md) · [Full user guide](docs/user-guide.en.md) · [Office examples](docs/office-workflows.en.md)
+[中文介绍](README.zh.md) · [Download v1.1.0](https://github.com/yfanqiu-dot/lark-chatgpt-bridge/releases/tag/v1.1.0) · [Installation](README.desktop.md) · [Full user guide](docs/user-guide.en.md) · [Office examples](docs/office-workflows.en.md)
 
 For an individual who already uses Codex on Windows: plan work from an owner-only Feishu DM, follow each workstream in its own group, append instructions, handle supported approvals and retrieve results. Your computer does the work and must remain on, online and signed in.
 
@@ -37,7 +37,7 @@ The DM is not a global controller. Control each task from its own group. Convers
 
 Requirements: **Windows x64, Node.js 22 LTS, a compatible signed-in Codex desktop and your own Feishu bot.** Initial setup requires command-line experience.
 
-1. Download the [Windows ZIP and SHA256SUMS.txt](https://github.com/yfanqiu-dot/lark-chatgpt-bridge/releases/tag/v1.0.0), verify the hash and extract to a permanent directory.
+1. Download the [Windows ZIP and SHA256SUMS.txt](https://github.com/yfanqiu-dot/lark-chatgpt-bridge/releases/tag/v1.1.0), verify the hash and extract to a permanent directory.
 2. Follow [installation](README.desktop.md) to store credentials and verify the tool catalog, project and existing native conversation.
 3. Prepare a sealed deployment and manual service entry; verify one group's message round trip.
 4. Optionally enable [full mode and owner DM](docs/desktop-p4-deployment.md).
@@ -77,18 +77,17 @@ Follow up in that group; use `/topic list` in the DM to find it again. Check sta
 
 Group commands also require a mention. See the [full guide](docs/user-guide.en.md) for approvals, `/topic resume`, files, queues and recovery.
 
-## What's new in v1.0.0
+## What's new in v1.1.0
 
-- A GUI-subsystem package launcher starts the broker without allocating a console, preserving package identity and ownership checks.
-- Native IPv4/IPv6 TCP ownership checks remove the slow lookup behind `shared_observation_stale`, retaining the five-second proof window.
-- Evidence-backed topic retirement hides old discovery and index links while preserving bindings and ledgers. Old requests do not recreate retired groups.
-- Illustrated introduction, installation and use guides ship with the offline-readable ZIP.
+- Enable receipts, direct quotes and document intake for selected groups. Resolve missing or ambiguous files before submission.
+- Review a desktop answer locally and confirm it in the original group. Long answers are split into ordered parts with individual receipts.
+- Isolate previews from listeners and improve managed shutdown and clock-skew handling.
 
-[Release notes](docs/releases/v1.0.0.md) · [Validation scope](docs/releases/v1.0.0-validation.md)
+[Release notes and validation scope](docs/releases/v1.1.0.md)
 
 ## Supported scope
 
-Windows x64, one configured owner, registered groups and an explicitly configured DM, with text input and final text results. Attachments are not automatically model input; local files are not automatically uploaded. Multi-user hosting, full desktop mirroring and guaranteed unattended operation are outside this release.
+Windows x64, one configured owner, registered groups and an explicitly configured DM, with text input and final text results. Document intake is opt-in. Images are excluded and local files are never uploaded automatically. Multi-user hosting, full desktop mirroring and guaranteed unattended operation are outside this release.
 
 Retirement hides discovery entries; it does not delete history or disable native bindings. Unified `/topic delete`, `/topic rename` and `/topic archive` commands do not exist. Do not delete bound conversations or erase ledgers to recover service. Each installation, project and Codex update needs verification. See [compatibility and limits](docs/compatibility.md).
 
@@ -99,7 +98,7 @@ Private configuration, credentials, ledgers and raw runtime evidence are exclude
 ```powershell
 git clone https://github.com/yfanqiu-dot/lark-chatgpt-bridge.git
 cd lark-chatgpt-bridge
-git checkout v1.0.0
+git checkout v1.1.0
 npx --yes pnpm@10.33.0 install --frozen-lockfile
 npx --yes pnpm@10.33.0 build
 ```

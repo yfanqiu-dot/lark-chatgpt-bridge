@@ -1,4 +1,5 @@
 import { realpath } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { DesktopRpc } from './rpc';
 import { readDesktopToolConfig } from './backend';
 import type { TopicConfig, TopicProject } from './topics';
@@ -108,6 +109,20 @@ export class FeishuTopicResources implements Pick<TopicResources, 'createChat' |
       name: title, chat_type: 'private', chat_mode: 'group', owner_id: ownerOpenId, user_id_list: [ownerOpenId],
     });
     return data?.chat_id ?? data?.chat?.chat_id;
+  }
+  async verifyShareAudience(chatId:string) {
+    const result=await this.request('GET','/im/v1/chats/'+encodeURIComponent(chatId)+'?user_id_type=open_id');
+    const chat=result?.chat??result;
+    if(!chat || (chat.chat_id!=null && chat.chat_id!==chatId) || chat.chat_mode!=='group' ||
+      chat.chat_type!=='private' || chat.chat_status!=='normal' || chat.owner_id!==this.config.ownerOpenId ||
+      chat.user_count!=='1' || chat.bot_count!=='1' || chat.external===true) throw Error('Sharing audience changed');
+  }
+  async sendDesktopText(chatId:string,text:string):Promise<string> {
+    const sent=await this.request('POST','/im/v1/messages?receive_id_type=chat_id',{
+      receive_id:chatId,msg_type:'text',content:JSON.stringify({text}),uuid:randomUUID(),
+    });
+    if(sent?.chat_id!==chatId || !sent.message_id) throw Error('Unverified share receipt');
+    return sent.message_id;
   }
   async verifyChat(chatId: string, ownerOpenId: string): Promise<void> {
     const data = await this.request('GET', `/im/v1/chats/${encodeURIComponent(chatId)}?user_id_type=open_id`);

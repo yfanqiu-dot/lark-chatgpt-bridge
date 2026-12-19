@@ -271,6 +271,33 @@ describe('P2 host binding and local records', () => {
     await expect(registeredTopicBinding(host,row.threadId!,async id=>({id,projectId:'p-beta',cwd:dir}))).rejects.toThrow('identity changed');
     await expect(registeredTopicBinding({...host,topicProjects:[{projectId:'p-beta',projectRoot:dir}]},row.threadId!,read)).rejects.toThrow('not allowed');
   });
+  it('keeps protected answers out of the Markdown archive across item pages', async () => {
+    const c = config(), store = new TopicRegistry(c.registryFile);
+    await store.load();
+    const row = await new TopicProvisioner(c,store,resources().port).create('m1','alpha','资料');
+    const final = {type:'agentMessage',phase:'final_answer'};
+    const rpc = {async connect(){},close(){},async call(method:string,params:any){
+      if (method==='thread/read') return {thread:{id:row.threadId,projectId:'p-alpha',cwd:dir}};
+      if (method==='thread/turns/list') return {data:[{id:'t',status:'completed',completedAt:1}]};
+      if (method==='thread/items/list' && !params.cursor) return {nextCursor:'more',data:[
+        {turnId:'t',item:{type:'userMessage',content:[{type:'text',text:'question'}]}},
+        {turnId:'t',item:{...final,text:'first'}},
+        {turnId:'t',outputDeferred:true,item:{...final,content:[{type:'text',text:'private content'}]}},
+      ]};
+      if (method==='thread/items/list' && params.cursor==='more') return {data:[
+        {turnId:'t',item:{...final,text:'private blocked',moderation:{moderated:true}}},
+        {turnId:'t',item:{...final,text:'private async',delivery:'async'}},
+        {turnId:'t',item:{...final,content:[{type:'text',text:'last'}]}},
+      ]};
+      throw new Error(method);
+    }} as unknown as DesktopRpc;
+    await new TopicArchive(c,store,()=>rpc).sync(row);
+    const text = await readFile(join(dir,'.lark-chatgpt-bridge','topics',`${row.chatId}.md`),'utf8');
+    expect(text).toContain('> question');
+    expect(text).not.toContain('private');
+    const notice = '这条答复需要在 Codex 桌面查看。';
+    expect(text).toContain(['first',notice,notice,notice,'last'].map(line=>'> '+line).join('\n> \n'));
+  });
   it('exports only verified native user text and final answers to the matching project', async () => {
     const c=config(),store=new TopicRegistry(c.registryFile);await store.load();const row=await new TopicProvisioner(c,store,resources().port).create('m1','alpha','资料');
     const calls:string[]=[];

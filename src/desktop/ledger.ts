@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { writeFileAtomic } from '../platform/atomic-write';
 
 export type DeliveryState = 'queued' | 'submitting' | 'running' | 'completed' | 'interrupted' | 'failed' | 'uncertain';
@@ -21,10 +22,10 @@ export class DesktopLedger {
   private rows: MessageRecord[] = [];
   private writes: Promise<void> = Promise.resolve();
   constructor(readonly path: string, readonly binding: Binding) {}
-  async load(): Promise<void> {
+  async load(readOnly=false): Promise<void> {
     try {
       const saved = JSON.parse(await readFile(this.path, 'utf8'));
-      if (saved.version !== 1 || JSON.stringify(saved.binding) !== JSON.stringify(this.binding) || !Array.isArray(saved.messages)) throw new Error('Ledger binding/version mismatch');
+      if (saved.version !== 1 || !isDeepStrictEqual(saved.binding,this.binding) || !Array.isArray(saved.messages)) throw new Error('Ledger binding/version mismatch');
       const ids = new Set<string>();
       for (const row of saved.messages) {
         if (!row || typeof row.messageId !== 'string' || ids.has(row.messageId) || typeof row.prompt !== 'string' || !['queued','submitting','running','completed','interrupted','failed','uncertain'].includes(row.state)) throw new Error('Malformed ledger');
@@ -38,8 +39,8 @@ export class DesktopLedger {
       }
       this.rows = saved.messages;
       for (const row of this.rows) if (row.state === 'submitting' || row.state === 'running') row.state = 'uncertain';
-    } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
-    await this.save();
+    } catch (e) { if (readOnly || (e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+    if(!readOnly) await this.save();
   }
   all(): MessageRecord[] { return structuredClone(this.rows); }
   get(id: string): MessageRecord | undefined { return this.all().find(r => r.messageId === id); }

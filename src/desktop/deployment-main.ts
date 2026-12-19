@@ -8,9 +8,16 @@ import { desktopPipes } from './windows-tools';
 import { OrdinaryPipeRpc, inspectOrdinaryIdle } from './ordinary-idle';
 import { prepareStandalone } from './standalone';
 import { prepareColdRuntime } from './runtime-supervisor';
+import { prepareExperienceStage } from './state-relocation';
 
 async function main(): Promise<void> {
   const [mode, path, directory, ...extra] = process.argv.slice(2);
+  if(mode==='experience-prepare') {
+    if(!path || !directory || extra.length) throw Error('Usage: experience-prepare <request.json> <new-directory>');
+    const result=await prepareExperienceStage(JSON.parse(await readFile(path,'utf8')),resolve(directory));
+    console.log(JSON.stringify({...result,productionReady:false},null,2));
+    return;
+  }
   if (!path || extra.length || !['prepare', 'verify', 'diagnose', 'rollback-check','supervisor-prepare','ordinary-check','cold-check','cold-prepare','cold-prepare-uac','new-only-prepare','standalone-prepare'].includes(mode ?? '')) throw new Error('Usage: lark-chatgpt-deploy prepare <spec.json> <new-directory> | verify <directory> | diagnose <directory> [--native] | rollback-check <directory> | supervisor-prepare <stage> <new-evidence-directory> | ordinary-check|cold-check <stage> <new-evidence-directory> | standalone-prepare|cold-prepare|cold-prepare-uac|new-only-prepare <stage> <new-plan-directory>');
   if (mode === 'prepare') {
     if (!directory) throw new Error('A new staging directory is required');

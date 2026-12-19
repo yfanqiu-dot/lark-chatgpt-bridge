@@ -13,6 +13,8 @@ beforeEach(async()=>{
   input={appId:'cli_test',chatId:'oc_group',ownerOpenId:'ou_owner',projectId:'native-project',projectRoot:dir,threadId:'native-thread',
     codexBinary:join(dir,'codex.exe'),desktopExe:join(app,'ChatGPT.exe'),desktopVersion:version};
   for(const p of [input.codexBinary!,input.desktopExe!,join(root,'bin/lark-channel-bridge.mjs'),join(root,'bin/desktop-package-launcher.exe'),join(root,'dist/desktop-runtime-supervisor.js')])await writeFile(p,'fixture','utf8');
+  await mkdir(join(root,'tools'));
+  await writeFile(join(root,'tools/document-worker.mjs'),'parser','utf8');
 });
 afterEach(async()=>{await rm(dir,{recursive:true,force:true});});
 it('prepares a fresh single-group installation accepted by the deployment verifier and ledger reader',async()=>{
@@ -22,6 +24,8 @@ it('prepares a fresh single-group installation accepted by the deployment verifi
   expect(deployed.topics.enabledChatIds).toEqual(['oc_group']);expect(deployed.topics.allowTopicCreation).toBe(false);
   expect(deployed.snapshot.spec.legacy.entryPoint).toBe(join(root,'bin/lark-channel-bridge.mjs'));
   expect(deployed.snapshot.files.some(row=>row.path===join(root,'bin/desktop-package-launcher.exe'))).toBe(true);
+  await writeFile(join(root,'tools/document-worker.mjs'),'changed','utf8');
+  await expect(verifyDeployment(join(dir,'stage'))).rejects.toThrow('Pinned deployment file changed');
   const ledger=new DesktopLedger(join(out,'existing-ledger.json'),deployed.ledgers[0]!.binding);await ledger.load();expect(ledger.all()).toEqual([]);
 });
 it.skipIf(process.platform!=='win32')('rejects a Windows package without the GUI launcher before creating installation state',async()=>{

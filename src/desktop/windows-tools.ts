@@ -51,6 +51,25 @@ export async function desktopPipes(pid: number, desktopExe: string): Promise<Arr
   return JSON.parse(stdout.trim());
 }
 
+/** A partial catalog must never become a new deployment baseline. */
+export async function collectDesktopTools(list:(params:{cursor?:string})=>Promise<any>):Promise<string[]> {
+  const names=new Set<string>(), cursors=new Set<string>();
+  let cursor:string|undefined;
+  for(let page=0;page<16;page++){
+    const result=await list(cursor===undefined?{}:{cursor});
+    if(!Array.isArray(result?.tools))throw Error('Invalid desktop catalog page');
+    for(const tool of result.tools){
+      const name=tool?.name;
+      if(typeof name!=='string'||!name.trim()||name!==name.trim()||names.has(name))throw Error('Invalid or duplicate desktop tool');
+      names.add(name);
+    }
+    if(result.nextCursor==null)return [...names];
+    cursor=result.nextCursor;
+    if(typeof cursor!=='string'||!cursor.trim()||cursors.has(cursor))throw Error('Invalid desktop catalog cursor');
+    cursors.add(cursor);
+  }
+  throw Error('Desktop catalog page limit exceeded');
+}
 /** Only initialize/tools/list; never executes a business tool or synthesizes task identity. */
 export async function desktopToolCatalog(pluginDir: string, pipe: string): Promise<string[]> {
   const child = spawn(process.execPath, [join(pluginDir, 'server.mjs')], {
@@ -60,20 +79,20 @@ export async function desktopToolCatalog(pluginDir: string, pipe: string): Promi
   const lines = createInterface({ input: child.stdout });
   const pending = new Map<number, {resolve: (v:any)=>void; reject: (e:Error)=>void; timer: ReturnType<typeof setTimeout>}>(); let seq = 0;
   const rejectAll = () => { for (const p of pending.values()) { clearTimeout(p.timer); p.reject(new Error('Desktop MCP probe exited')); } pending.clear(); };
-  child.on('error', rejectAll); child.on('exit', rejectAll);
+  child.on('error', rejectAll); child.on('exit', rejectAll); child.stdin.on('error', rejectAll);
   lines.on('line', line => {
     let message: any; try { message=JSON.parse(line); } catch { return; }
     const p=pending.get(message.id); if (!p) return;
     clearTimeout(p.timer);pending.delete(message.id);message.error?p.reject(new Error('Desktop MCP catalog failed')):p.resolve(message.result);
   });
-  const call = (method:string,params:unknown) => new Promise<any>((resolve,reject)=>{
-    const id=++seq;const timer=setTimeout(()=>{pending.delete(id);reject(new Error('Desktop MCP catalog timeout'));},8000);
+  const call = (method:string,params:unknown,timeout=8000) => new Promise<any>((resolve,reject)=>{
+    const id=++seq;const timer=setTimeout(()=>{pending.delete(id);reject(new Error('Desktop MCP catalog timeout'));},timeout);
     pending.set(id,{resolve,reject,timer});child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n');
   });
   try {
     await call('initialize',{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'lark_bridge_catalog',version:'0.1.0'}});
     child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n');
-    const result = await call('tools/list',{});
-    return result.tools.map((t:{name:string})=>t.name);
+    const deadline=Date.now()+8000;
+    return await collectDesktopTools(params=>call('tools/list',params,Math.max(1,deadline-Date.now())));
   } finally { lines.close(); child.kill(); rejectAll(); }
 }
