@@ -4,57 +4,6 @@ For **v1.1.0, Windows desktop**. Continue real Codex project conversations from 
 
 [Overview](../README.md) · [中文完整手册](user-guide.zh.md) · [Installation, Chinese](../README.desktop.md) · [Office prompts](office-workflows.en.md) · [Operations, Chinese](desktop-p4-deployment.md)
 
-## Optional features for registered topic groups
-
-Applies to [v1.1.0](releases/v1.1.0.md). See [offline staging and rollback](development.md) before changing an existing configuration. Keep the intake journal after opting out. Requests previously cancelled or expired remain suppressed even if redelivered. Send a new message to start fresh.
-
-This unreleased feature defaults to off. While staging a new deployment, add an optional `experience` object to the topic configuration. Use `version: 1` and a `bindings` array. Each entry pairs an active registered `chatId` with its exact Codex `threadId`. See the [configuration example](user-guide.zh.md). Keep `requireMention` enabled. Static bindings, control groups and DMs are excluded.
-
-- Set `receipt` to `card` for progress updates, `text` for a single acknowledgement or `off`. Check `/status` before resending a request.
-- With `quotedText: true`, reply to a text or rich text draft in the group and mention the bot. For a forwarded draft, reply to the local copy. The bot reads one verified parent under its existing permissions. Missing, ambiguous, oversized or unsupported material pauses submission. Follow the prompt to resolve the reference, supply text or cancel within 30 minutes. Only the owner in the original chat can act. The limit is 30,000 UTF-16 code units. Feishu images, merged forwards and automatic desktop reply sync are outside this preview.
-- With `gapCheck: "manual"`, mention the bot and send `/check`. This compares at most 50 visible messages from the last ten minutes against registered requests. It needs chat history access. It reports possible gaps without replaying messages. Limited visibility or pagination can affect coverage.
-
-### Sending files before a writing request
-
-Enable `attachments: "documents"` alongside `quotedText: true` for one binding. The bot needs existing access to the messages and resources. Mention the bot with a file or in a reply to your file. For recent uploads, try “请参考刚发的三份文件写一篇新闻”. Current attachments take precedence over a direct reference. Explicit recent-file requests use up to 50 messages in the preceding ten minutes, with at most ten candidates from the same group, owner and Feishu thread.
-
-- Mention the bot and send `/material <token> pick 1,3` when selection is ambiguous. Use the same prefix with `retry`, `partial` (only the files successfully read) or `cancel` as prompted. If access is missing, supply plain text.
-- Supported inputs include UTF-8 TXT/Markdown, DOCX body text and tables, PDF text layers up to 200 pages and XLSX with cached formula values. Hidden ranges are marked as omitted. Unsupported number formats are labeled as raw values. No OCR, macro execution, external refresh or recalculation. Split tasks exceeding five files, 20 MiB per file, 50 MiB total, 60,000 extracted UTF-16 code units or 30 seconds of parsing per file.
-- `/status` separates the latest task’s native requests by category, approval notifications, submitted Feishu decisions, selections, follow-ups and elapsed and waiting time. Closing a card never implies consent. Desktop actions, sign-ins and external confirmations may be outside these counts. Approval rules still apply.
-
-Attachment bytes stay in memory. The local ledger and Codex history retain submitted source text. Keep the private `.intake.<chatId>.json` journal beside the registry. It can contain pending file references and text until handoff, cancellation or expiry processing. Resolve pending intake before moving state or disabling document processing by omitting `attachments` or setting it to `"off"` in a new configuration. Never edit a sealed package.
-
-### Sharing a final answer after editing on the desktop
-
-Use the active run’s `topics.json` below. For a managed service, follow `active-run.json` to the plan directory and check `spec.topicConfigFile` in that run’s `stage/manifest.json`. A template may list drafts while failing to retrieve their contents. Recheck the path after each restart.
-
-Set `desktopSync` for one registered group in a new deployment. Omit it or use `"off"` to disable it. Use `"preview"` for local review or `"manual"` for individual owner-approved shares. The protocol cannot authenticate the initiating desktop user for each turn. Automatic `"final"` mode is unavailable.
-
-1. Mention the bot with `/sync status` and wait until the baseline is ready. Start a new turn in the bound Codex conversation. Scans run about every 5–30 seconds. Known Feishu tasks, mixed inputs, turns already running at startup and offline history are excluded from new shares. Check the origin yourself.
-2. From the installation directory, list candidates and inspect one by ID. Replace the sample configuration, chat ID and short ID. These commands read local state and native history without starting a Feishu consumer.
-
-   ```powershell
-   node .\bin\lark-chatgpt-preview.mjs .\topics.json oc_example
-   node .\bin\lark-chatgpt-preview.mjs .\topics.json oc_example 123456abcdef
-   ```
-
-   On Windows in manual mode, you can also open the local review window.
-
-   ```powershell
-   powershell.exe -NoProfile -STA -File .\bin\desktop-review.ps1 -ConfigFile .\topics.json -ChatId oc_example
-   ```
-
-   A single pending answer opens directly. Choose one when several are available. Check the target, full text and part count. Refresh after sharing. Answers with any delivery attempt are excluded.
-
-   **Card confirmation** requires `"shareCard": true` on an individual manual binding and the Feishu `card.action.trigger` callback. Click “发送确认卡” or, after local review, run `node .\bin\lark-chatgpt-share-card.mjs .\topics.json oc_example 123456abcdef`. Only the ID, times and part count appear on the card. Within five minutes the owner can click “确认分享” once in the original chat to send every part, or “取消” to cancel. No paste or mention is required. Only one card per chat is active. Restarting invalidates pending cards. A toast acknowledges the click. Check the updated card and actual messages for delivery. If the card does not update, inspect the chat and `/sync status` before retrying.
-
-   Without cards, click “复制整篇分享指令” to recheck the answer and copy a fresh command valid for five minutes. Copying replaces the clipboard and may enter clipboard history.
-
-3. Check the project, thread, group and full answer. Screenshots, user messages, tool output and progress are excluded, but final answers may quote sensitive input. In manual mode, mention the bot in that group with the exact `/sync share` command printed after the preview. It expires after five minutes. The bot sends standalone plain text with mentions neutralized. Only a verified ordinary private group with the owner and one bot is supported.
-4. Check `/sync status` for uncertain deliveries. A missing receipt stops further segments without automatic retries. An explicit `/sync result <shortId>` requests the entire previously approved answer again and can duplicate delivered segments. The original `/result` command retains its Feishu task scope. A changed answer or display policy invalidates the prior preview.
-
-Restarting establishes a new baseline and invalidates outstanding preview codes and unshared candidates. Keep the private `.sync.<chatId>.json` file alongside the registry. It contains turn IDs, digests, session verification data and receipts. Reconcile uncertain deliveries before migration or rollback. Disable sharing in the replacement configuration.
-
 ## Install and start
 
 Use your own Windows x64 computer, Node.js 22 LTS, a signed-in compatible Codex desktop app and a Feishu bot with published permissions. Initial setup requires command-line experience. Follow the installation guide, verify one existing project conversation and group first, then enable registered topics and optional DM control. DM control is disabled by default.
@@ -83,8 +32,12 @@ During a requested restart, wait for the original desktop and bridge processes t
 
 ## Your first workflow
 
+In the group you connected during setup, mention the bot and ask it to turn “draft on Friday, review on Monday” into a two-item list. Mention it again and ask for a table. Check the same conversation in Codex on your PC.
+
+### Optional weekly report from an enabled DM
+
 1. Send `/help` in the enabled DM to find project keys. Replace the example `main` below with a configured key.
-2. Send `/topic new main Weekly report 2026-W42` once.
+2. Send `/topic new main Weekly report` once.
 3. Follow the returned group link and mention the bot: “Draft completed work, unfinished work, risks and next steps from this week's project notes. Cite sources, mark missing information, preserve source files and keep it as a draft.”
 4. Refine the answer in the same group. While an eligible turn is active, use `/steer Keep the final answer under 500 words`. After completion, send a normal follow-up instead.
 5. Use `/status` for progress and `/result` to retrieve a saved answer. Return to the DM and use `/topic list` to find the group later. Review sources and files in the original desktop conversation.
@@ -130,7 +83,7 @@ Text input and final text answers are supported. Phone images/files are not auto
 
 ## Rename, archive and delete
 
-v1.1.0 adds evidence-backed discovery retirement. After a maintainer verifies and registers a dissolved group, `/topic list` and local reading indexes hide its link; resuming its old creation request reports retirement. Original bindings, ledgers and native conversations remain. This does not disable or delete the native binding. See [retirement maintenance](topic-retirement.md).
+After a maintainer verifies and registers a dissolved group, `/topic list` and local reading indexes hide its link; resuming its old creation request reports retirement. Original bindings, ledgers and native conversations remain. This does not disable or delete the native binding. See [retirement maintenance](topic-retirement.md).
 
 This release supports creation, listing and incomplete-creation recovery. It has **no unified rename, archive, disable, unbind or delete commands**. `/topic rename`, `/topic archive` and `/topic delete` are not implemented.
 
@@ -163,3 +116,54 @@ Removing a conversation from your own Feishu list is different from disbanding i
 | Windows sandbox initialization fails | Preserve the actual error and inspect on desktop; a verified approved-execution path does not fix every sandbox environment |
 
 Report versions, timestamps, entry type, command, expected/actual behavior and redacted status. Remove secrets, personal paths, chat/user IDs, approval tokens, private conversations and ledgers. See [compatibility](compatibility.md) and [operations](desktop-p4-deployment.md).
+
+## Optional features for registered topic groups
+
+Applies to [v1.1.0](releases/v1.1.0.md). See [offline staging and rollback](development.md) before changing an existing configuration. Keep the intake journal after opting out. Requests previously cancelled or expired remain suppressed even if redelivered. Send a new message to start fresh.
+
+These features are opt-in for each registered topic group. While staging a new deployment, add an optional `experience` object to the topic configuration. Use `version: 1` and a `bindings` array. Each entry pairs an active registered `chatId` with its exact Codex `threadId`. See the [configuration example](user-guide.zh.md). Keep `requireMention` enabled. Static bindings, control groups and DMs are excluded.
+
+- Set `receipt` to `card` for progress updates, `text` for a single acknowledgement or `off`. Check `/status` before resending a request.
+- With `quotedText: true`, reply to a text or rich text draft in the group and mention the bot. For a forwarded draft, reply to the local copy. The bot reads one verified parent under its existing permissions. Missing, ambiguous, oversized or unsupported material pauses submission. Follow the prompt to resolve the reference, supply text or cancel within 30 minutes. Only the owner in the original chat can act. The limit is 30,000 UTF-16 code units. Feishu images, merged forwards and automatic desktop reply sync are unsupported.
+- With `gapCheck: "manual"`, mention the bot and send `/check`. This compares at most 50 visible messages from the last ten minutes against registered requests. It needs chat history access. It reports possible gaps without replaying messages. Limited visibility or pagination can affect coverage.
+
+### Sending files before a writing request
+
+Enable `attachments: "documents"` alongside `quotedText: true` for one binding. The bot needs existing access to the messages and resources. Mention the bot with a file or in a reply to your file. For recent uploads, try “请参考刚发的三份文件写一篇新闻”. Current attachments take precedence over a direct reference. Explicit recent-file requests use up to 50 messages in the preceding ten minutes, with at most ten candidates from the same group, owner and Feishu thread.
+
+- Mention the bot and send `/material <token> pick 1,3` when selection is ambiguous. Use the same prefix with `retry`, `partial` (only the files successfully read) or `cancel` as prompted. If access is missing, supply plain text.
+- Supported inputs include UTF-8 TXT/Markdown, DOCX body text and tables, PDF text layers up to 200 pages and XLSX with cached formula values. Hidden ranges are marked as omitted. Unsupported number formats are labeled as raw values. No OCR, macro execution, external refresh or recalculation. Split tasks exceeding five files, 20 MiB per file, 50 MiB total, 60,000 extracted UTF-16 code units or 30 seconds of parsing per file.
+- `/status` separates the latest task’s native requests by category, approval notifications, submitted Feishu decisions, selections, follow-ups and elapsed and waiting time. Closing a card never implies consent. Desktop actions, sign-ins and external confirmations may be outside these counts. Approval rules still apply.
+
+Attachment bytes stay in memory. The local ledger and Codex history retain submitted source text. Keep the private `.intake.<chatId>.json` journal beside the registry. It can contain pending file references and text until handoff, cancellation or expiry processing. Resolve pending intake before moving state or disabling document processing by omitting `attachments` or setting it to `"off"` in a new configuration. Never edit a sealed package.
+
+### Sharing a final answer after editing on the desktop
+
+Use the active run’s `topics.json` below. For a managed service, follow `active-run.json` to the plan directory and check `spec.topicConfigFile` in that run’s `stage/manifest.json`. A template may list drafts while failing to retrieve their contents. Recheck the path after each restart.
+
+Set `desktopSync` for one registered group in a new deployment. Omit it or use `"off"` to disable it. Use `"preview"` for local review or `"manual"` for individual owner-approved shares. The protocol cannot authenticate the initiating desktop user for each turn. Automatic `"final"` mode is unavailable.
+
+1. Mention the bot with `/sync status` and wait until the baseline is ready. Start a new turn in the bound Codex conversation. Scans run about every 5–30 seconds. Known Feishu tasks, mixed inputs, turns already running at startup and offline history are excluded from new shares. Check the origin yourself.
+2. From the installation directory, list candidates and inspect one by ID. Replace the sample configuration, chat ID and short ID. These commands read local state and native history without starting a Feishu consumer.
+
+   ```powershell
+   node .\bin\lark-chatgpt-preview.mjs .\topics.json oc_example
+   node .\bin\lark-chatgpt-preview.mjs .\topics.json oc_example 123456abcdef
+   ```
+
+   On Windows in manual mode, you can also open the local review window.
+
+   ```powershell
+   powershell.exe -NoProfile -STA -File .\bin\desktop-review.ps1 -ConfigFile .\topics.json -ChatId oc_example
+   ```
+
+   A single pending answer opens directly. Choose one when several are available. Check the target, full text and part count. Refresh after sharing. Answers with any delivery attempt are excluded.
+
+   **Card confirmation** requires `"shareCard": true` on an individual manual binding and the Feishu `card.action.trigger` callback. Click “发送确认卡” or, after local review, run `node .\bin\lark-chatgpt-share-card.mjs .\topics.json oc_example 123456abcdef`. Only the ID, times and part count appear on the card. Within five minutes the owner can click “确认分享” once in the original chat to send every part, or “取消” to cancel. No paste or mention is required. Only one card per chat is active. Restarting invalidates pending cards. A toast acknowledges the click. Check the updated card and actual messages for delivery. If the card does not update, inspect the chat and `/sync status` before retrying.
+
+   Without cards, click “复制整篇分享指令” to recheck the answer and copy a fresh command valid for five minutes. Copying replaces the clipboard and may enter clipboard history.
+
+3. Check the project, thread, group and full answer. Screenshots, user messages, tool output and progress are excluded, but final answers may quote sensitive input. In manual mode, mention the bot in that group with the exact `/sync share` command printed after the preview. It expires after five minutes. The bot sends standalone plain text with mentions neutralized. Only a verified ordinary private group with the owner and one bot is supported.
+4. Check `/sync status` for uncertain deliveries. A missing receipt stops further segments without automatic retries. An explicit `/sync result <shortId>` requests the entire previously approved answer again and can duplicate delivered segments. The original `/result` command retains its Feishu task scope. A changed answer or display policy invalidates the prior preview.
+
+Restarting establishes a new baseline and invalidates outstanding preview codes and unshared candidates. Keep the private `.sync.<chatId>.json` file alongside the registry. It contains turn IDs, digests, session verification data and receipts. Reconcile uncertain deliveries before migration or rollback. Disable sharing in the replacement configuration.

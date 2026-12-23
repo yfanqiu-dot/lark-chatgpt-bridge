@@ -11,8 +11,9 @@ web/dist/
 *.tsbuildinfo
 
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+!.env.*.example
 .npmrc
 
 .DS_Store
@@ -32,6 +33,30 @@ tests-smoke/
 .feishu-bridge/
 .lark-chatgpt-bridge/
 *.local.json
+.lark-channel/
+*.dpapi
+secrets.enc
+*.intake.*.json
+*.sync.*.json
+*.approvals.json
+*.retired.json
+*ledger*.json
+topics-registry.json
+listener.ready.json
+active-run.json
+connection.json
+
+# Private desktop setup files if created beside the source by mistake
+/setup.json
+/catalog.json
+/deployment.json
+/host.json
+/topics.json
+/state/
+/stage/
+/service/
+/handoff/
+/production/
 
 # Distributable bundles contain generated dependencies and release metadata.
 release-artifacts/
