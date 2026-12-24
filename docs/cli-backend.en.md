@@ -8,8 +8,6 @@ A lightweight bot that bridges Feishu / Lark messenger with your local Claude Co
 
 [中文 CLI 说明](cli-backend.zh.md)
 
-For a product walkthrough, see the [Feishu document](https://larkcommunity.feishu.cn/docx/OaRIdFIRFoLM3xxTmKwcetHqn5e).
-
 ## What it does
 
 - Forwards Feishu / Lark messages to local Claude Code or Codex CLI. Send a DM directly, or `@bot` in a group.

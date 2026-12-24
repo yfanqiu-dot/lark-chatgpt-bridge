@@ -1,6 +1,6 @@
 # QIU Bridge 日常使用与运维
 
-适用于 v1.0.0 的 Windows `new-only` / `stop-with-desktop` 部署。首次安装见[安装指南](../README.desktop.md)。这里描述正式会话模式，不沿用开发验收的短窗口或旧操作时间。
+适用于 v1.1.0 的 Windows `new-only` / `stop-with-desktop` 部署。首次安装见[安装指南](../README.desktop.md)。这里描述正式会话模式，不沿用开发验收的短窗口或旧操作时间。
 
 ## 完整功能部署 v0.9.0
 
@@ -17,7 +17,7 @@
 
 然后按[安装指南](../README.desktop.md#5-生成全新配置)中的 `prepare`、`verify`、`--service-prepare` 命令生成**新的** stage 和 service 目录。使用新的清单 SHA 启动，正常退出当前 Codex，让 Bridge 自动打开受管桌面。新安装仍使用自己的空账本；已有安装复用原账本。
 
-在入口群 @ 机器人发送 `/topic new <projectKey> <名称>`。项目标识来自自己的 `topics.json`；新装向导默认使用 `main`。新话题先持久化其绑定账本，再进入 `active`，原绑定不得删除或改指另一条对话。创建回执不明时使用 `/topic resume <原消息编号>`；不会重复创建结果不明的资源。v0.9.1 对已保存对话 ID、停在初始化阶段的请求，先只读核验同一对话的项目、目录和持久完成轮次，通过后接续建群；没有完成证明时仍暂停，不重新提交初始化输入。
+在入口群 @ 机器人发送 `/topic new <projectKey> <名称>`。项目标识来自自己的 `topics.json`；新装向导默认使用 `main`。新话题先持久化其绑定账本，再进入 `active`，原绑定不得删除或改指另一条对话。创建回执不明时使用 `/topic resume <原消息编号>`；不会重复创建结果不明的资源。对已保存对话 ID、停在初始化阶段的请求，先只读核验同一对话的项目、目录和持久完成轮次，通过后接续建群；没有完成证明时仍暂停，不重新提交初始化输入。
 
 完整模式的 `listener.ready.json` 标记为 `scope: "registered-topics"`，包含匹配的入口群及 `allowTopicCreation: true`；此模式下 `enabledChatIds: []` 表示登记绑定范围，不能在默认单群模式中把空数组当作完整范围。各群的 `/status`、`/steer`、`/stop`、`/result`、`/reconcile` 和审批仍归属于该群自己的原生对话。新话题的本地文字记录位于对应项目的 `.lark-chatgpt-bridge` 中。
 
@@ -50,7 +50,7 @@
 
 默认使用手动服务入口。只有明确配置了登录自启，才通过 Windows Startup 中唯一的 `QIU New Bridge` 自动启动；此时应关闭 Codex 自己的登录启动，避免顺序冲突。不要同时使用旧 CLI 消费者。
 
-v1.0.0 使用已封存的 GUI 子系统启动器启动原 PowerShell broker，通过 `CreateNoWindow` 避免额外终端窗口；保留包身份和进程归属验证。后台 PowerShell 或不可见控制台辅助进程出现在任务管理器中是允许的，不用手动结束它们。源码构建须生成 `bin/desktop-package-launcher.exe`，该文件与其他运行程序一同封存，不能从安装目录删除。
+服务使用已封存的 GUI 子系统启动器启动原 PowerShell broker，通过 `CreateNoWindow` 避免额外终端窗口；保留包身份和进程归属验证。后台 PowerShell 或不可见控制台辅助进程出现在任务管理器中是允许的，不用手动结束它们。源码构建须生成 `bin/desktop-package-launcher.exe`，该文件与其他运行程序一同封存，不能从安装目录删除。
 
 无窗口启动不改变接通判据：按当前服务 `active-run.json` 跟踪本次 `planFile / runId`，检查 `running`、匹配的 `ready / connected`、新鲜心跳及独立核验。不能依赖弹窗或旧运行的成功结果。旧话题的发现入口清理见[退役维护说明](topic-retirement.md)。
 
@@ -77,7 +77,7 @@ v1.0.0 使用已封存的 GUI 子系统启动器启动原 PowerShell broker，�
 
 审批卡片只对匹配的群、所有者和原生待审批请求生效。不要把普通文字“同意”当成所有操作的授权。默认单群部署关闭 `/topic new` 等资源创建；完整模式按上文显式启用。
 
-原生中断后，自动队列调度可能保持暂停。v0.9.4 会核对已接收的原队列编号、客户端消息和原文，只在其仍为队首且对话空闲时接续；开始前重新检查连接和健康状态。它不会越过更早的桌面请求，也不会把原文再次加入队列。启动响应不明确时先按原消息核对，不盲目重试。
+原生中断后，自动队列调度可能保持暂停。服务会核对已接收的原队列编号、客户端消息和原文，只在其仍为队首且对话空闲时接续；开始前重新检查连接和健康状态。它不会越过更早的桌面请求，也不会把原文再次加入队列。启动响应不明确时先按原消息核对，不盲目重试。
 
 ## 查看状态与主动停止
 
@@ -103,7 +103,7 @@ node bin/lark-chatgpt-runtime-supervisor.mjs --stop $run.planFile $run.planSha25
 
 ## 故障处理
 
-v0.10.0 的登录入口固定使用 Windows PowerShell 自带模块，避免继承其他 PowerShell 环境时找不到校验命令。每次入口执行在服务目录的 `startup/*.jsonl` 记录阶段、固定错误代码和错误摘要；清单验证前的失败留在当前用户临时目录 `QIUBridgeStartup`。启动失败显示短暂提示，不记录原始错误、凭据或消息。`requested` 只表示已请求创建工作进程，不能当成渠道 `running`。
+登录入口固定使用 Windows PowerShell 自带模块，避免继承其他 PowerShell 环境时找不到校验命令。每次入口执行在服务目录的 `startup/*.jsonl` 记录阶段、固定错误代码和错误摘要；清单验证前的失败留在当前用户临时目录 `QIUBridgeStartup`。启动失败显示短暂提示，不记录原始错误、凭据或消息。`requested` 只表示已请求创建工作进程，不能当成渠道 `running`。
 
 桌面窗口打开后，监听接入仍需完成原生空闲核对。此时有正常桌面任务活动会等待结束后重新核对，共用最多十分钟预算；不会因此立即把桌面恢复成普通模式。`shared-admission-wait.json` 记录等待或已完成状态，原始忙碌观察保留在独立文件。每轮复查仍检查同一进程、工具、锁及退役定义。不要用“窗口已打开两分钟”代替真正的监听就绪；审批、队列、未知错误及身份变化也不会被当作普通忙碌放行。
 

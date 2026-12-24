@@ -1,6 +1,6 @@
 # Office workflows and daily use
 
-For a configured QIU Bridge v1.0.0 installation whose messaging channel is ready. Verify one group before enabling more topics.
+For a configured QIU Bridge installation whose messaging channel is ready. Verify one group before enabling more topics.
 
 [Complete user guide](user-guide.en.md) · [Overview](../README.md) · [中文案例](office-workflows.zh.md) · [Installation](../README.desktop.md) · [Operations](desktop-p4-deployment.md)
 
@@ -72,7 +72,7 @@ Explain the calculation and any uncertainties, then draft a paragraph for a week
 Keep the source file unchanged. If you cannot read it, explain why.
 ```
 
-The bridge returns text. View generated spreadsheets or charts on your computer, or deliver them through a separately configured file tool; desktop attachment transfer is outside this release's support scope.
+The bridge returns text. View generated spreadsheets or charts on your computer, or deliver them through a separately configured file tool; generated files stay on your PC. Selected topic groups can separately enable [document intake](user-guide.en.md#sending-files-before-a-writing-request).
 
 ### Give different workstreams their own context
 

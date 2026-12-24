@@ -14,4 +14,6 @@ Use your account's GitHub-provided noreply address for new public commits if you
 
 Use synthetic identities in examples and fixtures. Keep raw field-validation timelines, native conversation identifiers, private audit reports and exported project conversation records outside the public tree. Public validation summaries should describe the tested behavior and its limits without reproducing personal runtime data.
 
-Repository secret scanning and push protection are enabled to help catch supported credential types. They complement review and do not establish that arbitrary text or logs contain no private information.
+Keep setup files, the tool catalog and the state, stage and service directories outside the repository. Ignore rules only cover common names and cannot protect files already tracked by Git. Before pushing, review the staged diff, new filenames and commit email. Check release archives separately.
+
+GitHub secret scanning and push protection can detect supported credential types. Review other sensitive data manually, including identifiers, chat content and private document links.
