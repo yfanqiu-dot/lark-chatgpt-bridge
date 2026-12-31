@@ -31,6 +31,8 @@ export interface SharedIdleObservation {
   /** First unsolicited message in the native observation window. No body,
    * configuration value, request id or arbitrary method text is retained. */
   activity?: { observedAt:number; kind:'request'|'notification'|'unclassified'; method?:string; methodSha256?:string; threadId?:string; turnId?:string };
+  /** Every observed event was a normal thread status notification. Never an idle proof. */
+  threadStatusOnly?: true;
 }
 export interface SharedAdmissionTiming {
   version: 1;
@@ -87,8 +89,15 @@ async function inspectSharedIdleCore(rpc: OrdinaryReadRpc, expected: SharedConte
     && Number.isFinite(c.leaseVerifiedAt) && c.leaseVerifiedAt <= now()+1000 && now()-c.leaseVerifiedAt <= 60_000
     && Array.isArray(c.toolNames) && c.toolNames.every(n => typeof n === 'string') && new Set(c.toolNames).size === c.toolNames.length
     && baseline.toolNames.length > 0 && JSON.stringify([...c.toolNames].sort()) === JSON.stringify([...baseline.toolNames].sort());
+  // An interrupted read guard is distinct from an RPC that actually failed.
+  // The nested ordinary scan sanitizes exceptions, so track the guard locally.
+  let interruptedByActivity=false;
   const read = async (method: string, params: unknown) => {
-    if (!reads.has(method) || rpc.changed || now()-started > 5000 || now() < started) throw new Error('Shared admission read invalidated');
+    if (!reads.has(method) || now()-started > 5000 || now() < started) throw new Error('Shared admission read invalidated');
+    if (rpc.changed) {
+      interruptedByActivity=true;
+      throw new Error('Shared admission interrupted by activity');
+    }
     lastMethod=method; return rpc.call(method,params);
   };
   try {
@@ -123,6 +132,7 @@ async function inspectSharedIdleCore(rpc: OrdinaryReadRpc, expected: SharedConte
       if (!contextValid(await recheckContext())) throw new Error('Shared context changed');
       return expected.desktop;
     },now);
+    if (interruptedByActivity) return failed('shared_native_activity_observed');
     if (!observed.verified) return {...failed(observed.findings[0]!.replace(/^ordinary_/,'shared_')),...(observed.failure ? {failure:observed.failure} : {}),...(observed.blocker ? {blocker:observed.blocker} : {})};
     // inspectOrdinaryIdle already rechecked the complete context immediately
     // after its last queue scan. No intervening read/mutation needs a third
@@ -130,6 +140,7 @@ async function inspectSharedIdleCore(rpc: OrdinaryReadRpc, expected: SharedConte
     if (rpc.changed || now()-started > 5000 || now() < started) return failed('shared_context_changed_or_stale');
     return {verified:true,source:'owned_shared_native',findings:[],...(observed.unqueueableEphemeralThreadIds?{unqueueableEphemeralThreadIds:observed.unqueueableEphemeralThreadIds}:{}),proof:{...observed.proof!,verifiedAt:started}};
   } catch(e) {
+    if (interruptedByActivity) return failed('shared_native_activity_observed');
     return {...failed('shared_native_read_unavailable'),failure:e instanceof RpcError ? {method:lastMethod,kind:'rpc_error',code:e.code} : {method:lastMethod,kind:'validation_or_transport_failed'}};
   } finally { rpc.close(); }
 }

@@ -85,8 +85,26 @@ it.each(['wrongOwner','wildcard','duplicate','foreignBackend','legacy','pipe'])(
   await expect(readOwnedSharedContext(tmpdir(),control,owned)).rejects.toThrow();expect(mocked.calls).not.toHaveBeenCalled();
 });
 it('measures the real desktop catalog, then performs only native deployment reads',async()=>{
-  expect(await inspectOwnedShared(tmpdir(),control,owned)).toMatchObject({verified:true,source:'owned_shared_native'});
-  expect(mocked.catalog).toHaveBeenCalledOnce();expect(mocked.calls.mock.calls.map(([m])=>m).every(m=>['project/list','thread/turns/list','thread/loaded/list','thread/read','thread/queue/list'].includes(m))).toBe(true);
+  const snapshots:string[]=[];
+  const adapter={...control,
+    sharedSnapshot:async()=>{snapshots.push('full');return structuredClone(scan);},
+    boundedSharedSnapshot:async()=>{snapshots.push('bounded');return structuredClone(scan);},
+  } as WindowsSupervisorControl;
+  expect(await inspectOwnedShared(tmpdir(),adapter,owned)).toMatchObject({verified:true,source:'owned_shared_native'});
+  expect(snapshots).toEqual(['full','bounded','bounded']);
+  expect([mocked.verify,mocked.pipes,mocked.connect,mocked.close].map(f=>f.mock.calls.length)).toEqual([1,1,1,1]);
+  expect(mocked.catalog).toHaveBeenCalledOnce();expect(mocked.connect).toHaveBeenCalledOnce();
+  expect(mocked.calls.mock.calls.map(([m])=>m)).toEqual([
+    'project/list','thread/turns/list','thread/loaded/list',
+    'thread/read','thread/queue/list','thread/loaded/list',
+    'thread/read','thread/queue/list','thread/loaded/list',
+  ]);
+});
+it('checks a fresh deployment on each new scan and stops before connecting on drift',async()=>{
+  expect((await inspectOwnedShared(tmpdir(),control,owned)).verified).toBe(true);
+  mocked.verify.mockRejectedValueOnce(Error('deployment changed'));
+  await expect(inspectOwnedShared(tmpdir(),control,owned)).rejects.toThrow('deployment changed');
+  expect(mocked.verify).toHaveBeenCalledTimes(2);expect(mocked.connect).toHaveBeenCalledOnce();
 });
 it('rejects catalog mismatch before opening the native connection',async()=>{
   mocked.catalog.mockResolvedValue(['list_projects','unexpected']);await expect(inspectOwnedShared(tmpdir(),control,owned)).rejects.toThrow('catalog mismatch');expect(mocked.connect).not.toHaveBeenCalled();
@@ -97,6 +115,41 @@ it('starts the activity window after initialization and still rejects notificati
   const original=mocked.calls.getMockImplementation()!;
   mocked.calls.mockImplementation(async(method,params)=>{if(method==='thread/read')mocked.listen.mock.calls.at(-1)![0]({method:'thread/status/changed'});return original(method,params);});
   expect((await inspectOwnedShared(tmpdir(),control,owned)).verified).toBe(false);
+});
+const statusNotice={method:'thread/status/changed',params:{threadId:'11111111-1111-4111-8111-111111111111',status:{type:'active',activeFlags:[]}}};
+it.each(['project/list','thread/read','final-context'])('discards the entire scan on status changes during %s',async phase=>{
+  const notify=()=>mocked.listen.mock.calls.at(-1)![0](statusNotice);
+  const original=mocked.calls.getMockImplementation()!;
+  mocked.calls.mockImplementation(async(method,params)=>{if(method===phase)notify();return original(method,params);});
+  let scans=0;
+  const adapter={...control,boundedSharedSnapshot:async()=>{
+    if(++scans===2&&phase==='final-context')notify();
+    return structuredClone(scan);
+  }} as WindowsSupervisorControl;
+  const r=await inspectOwnedShared(tmpdir(),adapter,owned);
+  expect(r).toMatchObject({verified:false,findings:['shared_native_activity_observed'],threadStatusOnly:true});
+  expect(r.proof).toBeUndefined();expect(r.failure).toBeUndefined();
+});
+it.each([
+  {method:'unknown'}, {...statusNotice,id:1}, {method:'item/commandExecution/requestApproval'},
+  {...statusNotice,params:{...statusNotice.params,threadId:'broken'}},
+  ...[{type:'systemError'},{type:'active',activeFlags:['waitingOnApproval']},{type:'active'},undefined]
+    .map(status=>({...statusNotice,params:{...statusNotice.params,status}})),
+])('never infers a safe retry from just the first of mixed messages (%#)',async second=>{
+  const original=mocked.calls.getMockImplementation()!;
+  mocked.calls.mockImplementation(async(method,params)=>{
+    if(method==='thread/read'){const notify=mocked.listen.mock.calls.at(-1)![0];notify(statusNotice);notify(second);notify(statusNotice);}
+    return original(method,params);
+  });
+  const r=await inspectOwnedShared(tmpdir(),control,owned);
+  expect(r).toMatchObject({verified:false,activity:{method:statusNotice.method}});
+  expect(r.threadStatusOnly).toBeUndefined();
+});
+it('keeps a real read failure fatal even if a thread status changed during the read',async()=>{
+  mocked.calls.mockImplementationOnce(async()=>{mocked.listen.mock.calls.at(-1)![0](statusNotice);throw Error('transport');});
+  const r=await inspectOwnedShared(tmpdir(),control,owned);
+  expect(r).toMatchObject({verified:false,findings:['shared_native_read_unavailable'],failure:{kind:'validation_or_transport_failed'}});
+  expect(r.threadStatusOnly).toBeUndefined();
 });
 it.each(['notification','request'] as const)('records only fixed first %s metadata while keeping native admission blocked',async kind=>{
   const threadId='11111111-1111-4111-8111-111111111111',turnId='22222222-2222-4222-8222-222222222222',original=mocked.calls.getMockImplementation()!;
