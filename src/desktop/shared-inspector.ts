@@ -9,14 +9,20 @@ import { inspectSharedIdle, type SharedContext, type SharedIdleObservation } fro
 import { sameProcess, type ProcessIdentity } from './supervisor';
 import type { WindowsSupervisorControl } from './supervisor-windows';
 
+type OwnedProcesses={host:ProcessIdentity;broker:ProcessIdentity;listener?:ProcessIdentity};
+type VerifiedDeployment=Awaited<ReturnType<typeof verifyDeployment>>;
+
 /** Actual OS/lease/pipe proof for cold admission. Caller must supply durable
  * receipts for its launched host and broker. No production launch here. */
 export async function readOwnedSharedContext(stage:string, control:WindowsSupervisorControl,
-  owned:{host:ProcessIdentity;broker:ProcessIdentity;listener?:ProcessIdentity},verifyPipe=true,pinned?:Awaited<ReturnType<typeof verifyDeployment>>,refreshCatalog=false):Promise<SharedContext> {
-  const {host,snapshot}=pinned??await verifyDeployment(stage);
+  owned:OwnedProcesses,verifyPipe=true,pinned?:VerifiedDeployment,refreshCatalog=false):Promise<SharedContext> {
+  return inspectContext(pinned??await verifyDeployment(stage),control,owned,{bounded:!!pinned,verifyPipe,refreshCatalog});
+}
+async function inspectContext({host,snapshot}:VerifiedDeployment,control:WindowsSupervisorControl,owned:OwnedProcesses,
+  {bounded,verifyPipe,refreshCatalog=false}:{bounded:boolean;verifyPipe:boolean;refreshCatalog?:boolean}):Promise<SharedContext>{
   await readDesktopToolConfig(host);
   const lease=JSON.parse(await readFile(host.connectionFile,'utf8'));
-  const scan=await (pinned?control.boundedSharedSnapshot():control.sharedSnapshot()),i=scan.inventory;
+  const scan=await (bounded?control.boundedSharedSnapshot():control.sharedSnapshot()),i=scan.inventory;
   if(scan.complete!==true || !Number.isFinite(scan.verifiedAt) || scan.verifiedAt>Date.now()+1000 || Date.now()-scan.verifiedAt>5000
     || i.legacy.length || i.listener.length!==(owned.listener?1:0) || (owned.listener && !sameProcess(i.listener[0]!,owned.listener)) || i.host.length!==1 || i.broker.length!==1 || i.desktop.length!==1
     || !sameProcess(i.host[0]!,owned.host) || !sameProcess(i.broker[0]!,owned.broker) || i.desktop[0]!.executable!==host.desktopExe
@@ -80,7 +86,9 @@ export async function readOwnedSharedIdentity(stage:string,control:WindowsSuperv
 }
 export async function inspectOwnedShared(stage:string,control:WindowsSupervisorControl,owned:{host:ProcessIdentity;broker:ProcessIdentity}) {
   const pinned=await verifyDeployment(stage),{snapshot,host}=pinned;
-  const context=await readOwnedSharedContext(stage,control,owned);
+  // One deployment verification per attempt. Keep the initial full OS scan
+  // and the two live owner checks bracketing native reads.
+  const context=await inspectContext(pinned,control,owned,{bounded:false,verifyPipe:true});
   const lease=JSON.parse(await readFile(host.connectionFile,'utf8'));
   // Measure the actual catalog on the already OS/package verified pipe; do
   // not trust the persisted list alone, even when the lease is fresh.
@@ -91,8 +99,18 @@ export async function inspectOwnedShared(stage:string,control:WindowsSupervisorC
     'turn/started','turn/completed','item/started','item/completed','serverRequest/resolved','item/commandExecution/requestApproval','item/fileChange/requestApproval',
     'config/batchWrite','config/value/write','experimentalFeature/enablement/set']);
   const identifier=(value:unknown)=>typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)?value:undefined;
+  let threadStatusOnly=true;
   rpc.onMessage(message=>{
-    if(!observing)return;changed=true;if(activity)return;
+    if(!observing)return;
+    changed=true;
+    // Check the whole window, even after recording the first diagnostic.
+    // Never let a status notification mask a request, approval or unknown event.
+    const status=message.params?.status;
+    threadStatusOnly &&= message.method==='thread/status/changed' && message.id===undefined
+      && !!identifier(message.params?.threadId) && message.error===undefined && message.result===undefined
+      && (status?.type==='active' ? Array.isArray(status.activeFlags)&&status.activeFlags.length===0
+        : (status?.type==='idle'||status?.type==='notLoaded')&&status.activeFlags===undefined);
+    if(activity)return;
     const method=typeof message.method==='string'?message.method:undefined;
     const threadId=identifier(message.params?.threadId??message.params?.thread?.id),turnId=identifier(message.params?.turnId??message.params?.turn?.id);
     activity={observedAt:Date.now(),kind:method?(message.id===undefined?'notification':'request'):'unclassified',
@@ -101,9 +119,18 @@ export async function inspectOwnedShared(stage:string,control:WindowsSupervisorC
   });
   try {
     await rpc.connect();
-    const observed=await inspectSharedIdle({get changed(){return changed;},beginObservation(){changed=false;activity=undefined;observing=true;},call:(method,params)=>rpc.call(method,params),close:()=>rpc.close()},context,
+    const observed=await inspectSharedIdle({
+      get changed(){return changed;},
+      beginObservation(){changed=false;activity=undefined;threadStatusOnly=true;observing=true;},
+      call:(method,params)=>rpc.call(method,params),
+      close(){observing=false;}, // The outer finally owns the connection.
+    },context,
       snapshot.bindings,{desktopVersion:host.desktopVersion,codexSha256:host.codexSha256,toolNames:snapshot.spec.expectedToolNames},
-      ()=>readOwnedSharedContext(stage,control,owned,false,pinned));
-    return !observed.verified&&activity?{...observed,activity}:observed;
+      ()=>inspectContext(pinned,control,owned,{bounded:true,verifyPipe:false}));
+    if(observed.verified||!activity)return observed;
+    const windowMs=observed.timing?.nativeWindowMs;
+    const interrupted=observed.findings.length===1&&observed.findings[0]==='shared_native_activity_observed';
+    return {...observed,activity,...(threadStatusOnly&&interrupted&&windowMs!==undefined&&windowMs<=5000
+      ? {threadStatusOnly:true as const} : {})};
   } finally {rpc.close();}
 }

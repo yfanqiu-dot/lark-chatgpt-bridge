@@ -187,15 +187,19 @@ export class DesktopRuntimePort implements SupervisorPort {
         if(attempts>1)await writeFileAtomic(join(this.directory,'shared-admission-wait.json'),JSON.stringify({version:1,observation,phase:'idle-verified',attempts,startedAt:started,observedAt:this.effects.now(),deadline}));
         this.sharedDesktop=structuredClone(r.proof.desktop);return r.proof;
       }
-      const blocker=r.blocker,now=this.effects.now();
-      const busy=this.channelMode==='new-only'&&this.input.host.desktopQuitPolicy==='stop-with-desktop'&&expected?.packageIdentityVerified===true&&expected.endpointOwnershipVerified===true
-        &&r.source==='owned_shared_native'&&r.findings.length===1&&r.findings[0]==='shared_task_active'&&!r.failure&&!r.activity
+      const {blocker,activity}=r,now=this.effects.now();
+      const recent=(at:number)=>Number.isFinite(at)&&at<=now+1000&&now-at<=5000;
+      const activeTask=r.findings[0]==='shared_task_active'&&!activity
         &&blocker?.status==='active'&&blocker.waitingApproval===false&&typeof blocker.threadId==='string'&&/^[\w-]{1,128}$/.test(blocker.threadId)
-        &&Number.isFinite(blocker.observedAt)&&blocker.observedAt<=now+1000&&now-blocker.observedAt<=5000;
+        &&recent(blocker.observedAt);
+      const statusChange=r.findings[0]==='shared_native_activity_observed'&&!blocker&&r.threadStatusOnly===true
+        &&activity?.kind==='notification'&&activity.method==='thread/status/changed'&&recent(activity.observedAt);
+      const busy=this.channelMode==='new-only'&&this.input.host.desktopQuitPolicy==='stop-with-desktop'&&expected?.packageIdentityVerified===true&&expected.endpointOwnershipVerified===true
+        &&r.source==='owned_shared_native'&&r.findings.length===1&&!r.failure&&!r.verified&&!r.proof&&(activeTask||statusChange);
       if(!busy){await writeFile(file,JSON.stringify(r),{encoding:'utf8',flag:'wx',mode:0o600});throw new Error('Shared native admission unavailable');}
       deadline=this.sharedAdmissionDeadline??=now+600_000;
-      // Busy is an observation, never an idle proof. Keep every rejected read
-      // and wait only for this precise condition, before any listener intent.
+      // Neither a status change nor an active task grants admission. Recheck
+      // ownership and repeat the entire scan before any listener intent.
       await writeFile(join(this.directory,`shared-idle-${observation}.busy-${attempts}.json`),JSON.stringify(r),{encoding:'utf8',flag:'wx',mode:0o600});
       if(now<started)throw new Error('Startup admission clock changed');
       if(now>=deadline)throw new SharedAdmissionBusyTimeout();

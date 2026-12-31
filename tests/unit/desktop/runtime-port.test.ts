@@ -84,6 +84,46 @@ async function startupBusyHarness(initialIdle=true){
   const busy=()=>({verified:false,source:'owned_shared_native' as const,findings:['shared_task_active'],blocker:{threadId:'desktop-task',status:'active' as const,pass:1,observedAt:h.clock(),waitingApproval:false,activeFlagCount:0}});
   return {...h,context,successful,busy};
 }
+function statusChange(now:number){
+  return {verified:false,source:'owned_shared_native' as const,findings:['shared_native_activity_observed'],threadStatusOnly:true as const,
+    activity:{observedAt:now-2000,kind:'notification' as const,method:'thread/status/changed',threadId:'11111111-1111-4111-8111-111111111111'}};
+}
+it('retries a status change at the second scan, then waits for the active task and requires a new idle proof',async()=>{
+  const h=await startupBusyHarness();let reads=0;
+  h.effects.shared=async owned=>++reads===1?statusChange(h.clock()):reads===2?h.busy():h.successful(owned);
+  h.effects.pause=async()=>{
+    await expect(readFile(join(dir,'launch-listener.intent.json'))).rejects.toThrow();
+    expect(JSON.parse(await readFile(join(dir,'shared-admission-wait.json'),'utf8'))).toMatchObject({phase:'waiting-for-desktop-task',attempts:reads});
+    h.advance(1000);
+  };
+  const proof=await h.port.sharedIdle();
+  expect(proof.verifiedAt).toBe(h.clock());expect(reads).toBe(3);
+  expect(JSON.parse(await readFile(join(dir,'shared-idle-2.busy-1.json'),'utf8'))).toMatchObject({verified:false,threadStatusOnly:true});
+  expect(JSON.parse(await readFile(join(dir,'shared-idle-2.json'),'utf8'))).toMatchObject({verified:true});
+  await h.port.startListener(runId,async()=>{await h.port.sharedIdle();});
+  expect(reads).toBe(4);expect(h.events.filter(e=>e==='launch:listener')).toHaveLength(1);
+});
+it.each(['mixed','request','stale','future','approval','read-error','lock','deadline'])('fails closed on status activity with %s',async kind=>{
+  const h=await startupBusyHarness();let reads=0;
+  h.effects.shared=async owned=>{
+    if(++reads>1)return h.successful(owned);
+    const r=statusChange(h.clock());
+    if(kind==='mixed')return {...r,threadStatusOnly:undefined};
+    if(kind==='request')return {...r,activity:{...r.activity,kind:'request' as const}};
+    if(kind==='stale')r.activity.observedAt-=3001;
+    if(kind==='future')r.activity.observedAt+=3001;
+    if(kind==='approval')r.findings.push('shared_waiting_approval');
+    if(kind==='read-error')return {...r,failure:{kind:'read_timeout'}};
+    return r;
+  };
+  if(kind==='lock')h.badLocks();
+  if(kind==='deadline')h.effects.pause=async()=>h.advance(600_000);
+  const attempt=h.port.startListener(runId,async()=>{await h.port.sharedIdle();});
+  if(kind==='deadline')await expect(attempt).rejects.toMatchObject({code:'shared_admission_busy_timeout'});
+  else await expect(attempt).rejects.toThrow();
+  expect(h.events).not.toContain('launch:listener');
+  await expect(readFile(join(dir,'launch-listener.intent.json'))).rejects.toThrow();
+});
 it('waits for desktop activity at the final listener gate, preserves rejected reads, then uses a fresh complete proof once',async()=>{
   const h=await startupBusyHarness();let reads=0;
   h.effects.shared=async owned=>++reads<3?h.busy():h.successful(owned);
@@ -340,11 +380,16 @@ it('refreshes the concrete listener proof after a slow deployment verification',
   expect(intent.requestedAt-state.lastIdleProof!.verifiedAt).toBeLessThanOrEqual(5000);
 });
 it('runs the concrete new-only port without old task permissions, backup, pause or restore',async()=>{
-  const h=harness(false,'new-only');h.inventory.legacy=[];
+  const h=harness(false,'new-only');h.inventory.legacy=[];h.input.host.desktopQuitPolicy='stop-with-desktop';
   h.effects.control.legacyRetirement=async()=>({version:1,observedAt:h.clock(),retired:true,taskPresent:true,taskEnabled:false,taskState:'disabled',definitionSha256:'b'.repeat(64)});
   h.effects.control.taskPermissions=async()=>{throw Error('Legacy permission operation forbidden');};
   let stop=false;const s=await new DesktopSupervisor(new SupervisorJournal(join(dir,'journal.json')),h.port,h.bindings,h.clock).run(async()=>stop,async()=>{if(h.inventory.desktop[0]?.pid===2&&!h.inventory.host.length)h.inventory.desktop=[];else stop=true;},{startMode:'cold',channelMode:'new-only'});
   expect(s.phase).toBe('restored');expect(s.errorCode).toBeUndefined();expect(h.inventory.legacy).toHaveLength(0);expect(h.events).not.toContain('backup');expect(h.events).not.toContain('pauseTask');expect(h.events).not.toContain('restoreTask');expect(h.events).not.toContain('startLegacy');
+  expect(h.events.filter(e=>e==='shared'||e.startsWith('launch:'))).toEqual([
+    'launch:broker','launch:host','shared','shared','shared','launch:listener',
+  ]);
+  expect(h.events).not.toContain('locks:before-listener');
+  await expect(readFile(join(dir,'shared-admission-wait.json'))).rejects.toMatchObject({code:'ENOENT'});
 });
 it('rejects explicit legacy mutations through a new-only port',async()=>{
   const h=harness(false,'new-only');await expect(h.port.backup()).rejects.toThrow('does not back up');await expect(h.port.pauseLegacy(h.ids.legacy)).rejects.toThrow('never pauses');await expect(h.port.restoreLegacy(h.saved.baseline!)).rejects.toThrow('never reactivates');expect(h.events).toEqual([]);

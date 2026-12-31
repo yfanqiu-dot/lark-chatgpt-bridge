@@ -12,6 +12,8 @@ The computer must remain awake, connected and logged into Windows. Business tool
 
 **Manual startup is the default; login startup requires separate configuration.** If you choose to install its shortcut, Windows user login attempts startup automatically. Avoid repeated starts. If startup requests a normal Codex exit, save work and quit the entire app within its ten-minute waiting budget; leave it idle after automatic reopening. Normally quitting the managed desktop closes the channel. v1.1.0 adds no resident broker terminal window; necessary background processes remain.
 
+After Codex reopens, Bridge repeats the idle check if only normal thread status changes interrupt it. These retries share a ten-minute limit with the wait for active desktop tasks. Leave the app open and check the result for this run before starting another task.
+
 After installation, a reboot or an upgrade, check `/status` and send a fresh simple request to verify receipt. An open window alone does not prove readiness. See the installation guide for service status. Production does not rely on a short test window; finite health observations do not establish weeks of unattended reliability.
 
 ## Choose the right conversation
